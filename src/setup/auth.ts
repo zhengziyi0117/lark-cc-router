@@ -6,7 +6,7 @@ import { apiEnv, expandProject, HOME_DIR, JUDGE_MODEL, loadConfig, migrate, publ
 import { bin, killTree, WIN } from '../bins.ts';
 import { codexConnection, codexSettings, updateCodexSettings } from '../codex.ts';
 import { broadcast } from '../bus.ts';
-import { decisionTarget, judgeTargets, pingDecisionApi, pingGateway } from '../judge.ts';
+import { callJudge, decisionTarget, DECISION_CN, DEFAULT_JUDGE_PROMPT, judgeInput, judgeTargets, pingDecisionApi, pingGateway } from '../judge.ts';
 import { apiHealth } from '../pipeline.ts';
 import { NEED } from '../app.ts';
 import { userAuth } from '../lark.ts';
@@ -146,10 +146,25 @@ const testOne: Handler = async (body, { cfg }) => {
   return { result: await testApi(apis[0]) };
 };
 
-/** 测 Google Decisions API 通不通（可能刚改、还没存）。apiKey 没传沿用已存的或环境变量 GEMINI_API_KEY */
+/**
+ * 测判定（可能刚改、还没存）。选的 Google：apiKey 没传沿用已存的或环境变量 GEMINI_API_KEY。
+ * 选的大模型接口：真判一句示例话，看它能不能给出认得的结论（只打第一个接口）
+ */
 const testDecisionApi: Handler = async (body, { cfg }) => {
   const { decisionApi, error } = sanitizeDecisionApi(body, cfg.decisionApi);
   if (error) return { ok: false, error };
+  if (!decisionApi?.on) {
+    const [t] = judgeTargets(cfg.apis, decisionApi?.llm);
+    if (!t) return { ok: false, error: 'API 来源里没有网关（订阅不能直接调 API），自己填一个接口' };
+    const input = judgeInput({ meName: '我', sender: '同事', p2p: false, others: [], followUp: false, content: '帮我看下下单接口为什么一直报 500' });
+    const t0 = Date.now();
+    try {
+      const v = await callJudge(t.model, DEFAULT_JUDGE_PROMPT, input, t.gw);
+      return { result: { ok: true, detail: `${t.name ?? 'claude 自己配的网关'} · ${t.model} 判成「${DECISION_CN[v.decision]}」：${v.reason}`, ms: Date.now() - t0 } };
+    } catch (e: any) {
+      return { result: { ok: false, detail: e.message, ms: Date.now() - t0 } };
+    }
+  }
   const apiKey = (decisionApi?.apiKey || process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) return { ok: false, error: '先填一个 Google AI Studio API Key' };
   return { result: await pingDecisionApi({ apiKey, baseUrl: decisionApi?.baseUrl, model: decisionApi?.model }) };
@@ -592,7 +607,8 @@ const ccStatus: Handler = async (body) => {
   return {
     scanning: !!scanning, error: scanErr, configDir: configDir(), plugins,
     marketplaces: markets.map((m) => ({ name: m.name, url: m.url ?? '', preset: pre.some((x) => x.marketplace === m.url), busy: ops.get(`market:${m.name}`) ?? '' })),
-    mcp: mcpRows, skills, needsAuth: mcpRows.filter((m) => m.state === 'missing').length,
+    // claude.ai 账号自带的连接器（Slack、Notion、Figma……）没授权过也是 missing：不是这里配的、排查也用不上，算进来红点就永远消不掉
+    mcp: mcpRows, skills, needsAuth: mcpRows.filter((m) => m.state === 'missing' && (m.plugin || !m.name.startsWith('claude.ai '))).length,
   };
 };
 
@@ -824,7 +840,7 @@ const ccSync: Handler = async (body) => {
 export function judgeless(cfg: Pick<Config, 'templates' | 'apis' | 'decisionApi'>, templates: Template[]): string[] {
   if (decisionTarget(cfg.decisionApi)) return [];
   const names = Object.entries(cfg.templates).filter(([, t]) => templates.includes(t) && t.judge).map(([n]) => n);
-  return names.filter((n) => !judgeTargets(resolveChat({ chats: {}, templates: cfg.templates, defaultTemplate: n, apis: cfg.apis }, '').apis).length);
+  return names.filter((n) => !judgeTargets(resolveChat({ chats: {}, templates: cfg.templates, defaultTemplate: n, apis: cfg.apis }, '').apis, cfg.decisionApi?.llm).length);
 }
 
 export async function sections(cfg: Config): Promise<Section[]> {

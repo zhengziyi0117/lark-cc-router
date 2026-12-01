@@ -10,6 +10,8 @@ import type { AgentEvent, RunOptions, RunResult } from './agent.ts';
 export interface CodexOptions {
   model: string;
   effort?: string;
+  /** service tier：priority = Fast，default = 标准；不填跟随 Codex 配置 */
+  tier?: string;
   sandbox: CodexSandbox;
   resume?: string;
   images: string[];
@@ -124,14 +126,15 @@ export async function codexConnection(): Promise<string> {
   return (await appServer()).connection;
 }
 
-interface CodexModel { model: string; label: string; efforts: string[]; defaultEffort: string; isDefault: boolean }
+interface CodexModel { model: string; label: string; efforts: string[]; defaultEffort: string; isDefault: boolean; tiers: { id: string; name: string; description: string }[] }
 async function listModels(client: AppServer): Promise<CodexModel[]> {
   const models: CodexModel[] = [];
   let cursor: string | undefined;
   do {
     const page = await client.call('model/list', { cursor, limit: 100, includeHidden: false });
     for (const m of page.data) models.push({ model: m.model, label: m.displayName || m.model, isDefault: m.isDefault,
-      efforts: m.supportedReasoningEfforts.map((e: { reasoningEffort: string }) => e.reasoningEffort), defaultEffort: m.defaultReasoningEffort });
+      efforts: m.supportedReasoningEfforts.map((e: { reasoningEffort: string }) => e.reasoningEffort), defaultEffort: m.defaultReasoningEffort,
+      tiers: (m.serviceTiers ?? []).map(({ id, name, description }: CodexModel['tiers'][number]) => ({ id, name, description })) });
     cursor = page.nextCursor;
   } while (cursor);
   return models;
@@ -144,7 +147,7 @@ export async function codexSettings() {
   const user = layers?.find((layer: any) => layer.name.type === 'user' && !layer.name.profile);
   const entries = (values: Record<string, { enabled?: boolean }> = {}) =>
     Object.entries(values).map(([name, v]) => ({ name, enabled: v.enabled !== false })).sort((a, b) => a.name.localeCompare(b.name));
-  return { file: user?.name.file, version: user?.version, connection: client.connection, models, model: config.model ?? '', effort: config.model_reasoning_effort ?? '',
+  return { file: user?.name.file, version: user?.version, connection: client.connection, models, model: config.model ?? '', effort: config.model_reasoning_effort ?? '', tier: config.service_tier ?? '',
     mcp: entries(config.mcp_servers), plugins: entries(config.plugins) };
 }
 
@@ -243,12 +246,13 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
     o.signal?.throwIfAborted();
     client = await appServer();
     o.signal?.throwIfAborted();
-    let { model, effort } = opts;
-    // 恢复线程时覆盖上一轮的选项。模板只换模型时，继承的强度也要适用于新模型。
-    if ((thread || model) && (!model || !effort)) {
+    let { model, effort, tier } = opts;
+    // 恢复线程时覆盖上一轮的选项（速度档也是，线程会记住上次的）。模板只换模型时，继承的强度也要适用于新模型。
+    if (((thread || model) && (!model || !effort)) || (thread && !tier)) {
       const { config } = await client.call('config/read', { cwd, includeLayers: false });
       model ||= config.model;
       effort ||= config.model_reasoning_effort;
+      tier ||= config.service_tier || 'default';
       if (!model || !effort || (!opts.effort && opts.model && opts.model !== config.model)) {
         const choice = (await listModels(client)).find(m => model ? m.model === model : m.isDefault);
         if (choice) {
@@ -272,7 +276,7 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
     o.signal?.throwIfAborted();
     client.events.on('thread:' + thread, notify).on('closed', closed);
     const start = await client.call('turn/start', { threadId: thread, input: input(o.prompt, opts.images), ...(model && { model }), ...(effort && { effort }),
-      approvalPolicy: 'never', sandboxPolicy: { type: SANDBOX_POLICY[opts.sandbox] } });
+      ...(tier && { serviceTier: tier }), approvalPolicy: 'never', sandboxPolicy: { type: SANDBOX_POLICY[opts.sandbox] } });
     turn = start.turn.id;
     o.onSteerReady?.(async (prompt, images) => {
       if (ended || o.signal?.aborted) return false;

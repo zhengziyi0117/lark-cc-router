@@ -4,9 +4,11 @@ import { loadConfig, scopeOf, type Config } from './config.ts';
 import { userAuth } from './lark.ts';
 import { Pool } from './store.ts';
 import { Db } from './db.ts';
-import { pollGroups, drain, log, startBot, closeOrphans, backfillUsage } from './pipeline.ts';
+import { pollGroups, drain, log, startBot, closeOrphans, backfillUsage, runSchedule } from './pipeline.ts';
+import { parseCron } from './cron.ts';
 import { startWeb } from './web.ts';
 import { subscribe } from './bus.ts';
+import { applyProxy, maskProxy } from './proxy.ts';
 
 /**
  * @我 那条路少了就跑不起来的 scope：以我本人身份读群消息（轮询的地基）、发 / 改卡片、搜 @我 的消息。
@@ -61,6 +63,10 @@ export interface App {
 export async function start(o: { strict?: boolean; port?: number } = {}): Promise<App> {
   const cfg = loadConfig();
   const unlock = lock(cfg.stateDir);
+  // 代理先装上：下面的 preflight 就要调 lark-cli。key 带上例外，例外改了长连接也得重连
+  const proxy = () => { const p = applyProxy(cfg.proxy); return { key: p.url + '|' + p.noProxy, text: p.url ? `${maskProxy(p.url)}（${p.from}）` : `不走（${p.from}）` }; };
+  let proxyNow = proxy();
+  log(`代理：${proxyNow.text}`);
   // 桌面版直接传端口，不走 PORT 环境变量：环境变量会一路传给 claude 和它起的命令
   if (o.port !== undefined) cfg.port = o.port;
   // 两个入口各一个库：去重、话题 → session、历史各管各的（见 Db）
@@ -80,6 +86,7 @@ export async function start(o: { strict?: boolean; port?: number } = {}): Promis
   }
 
   log(`@我：${cfg.user.on ? `每 ${cfg.pollMs}ms 搜一轮，${Object.keys(cfg.user.chats).length} 个会话` : '关'}`);
+  if (cfg.schedules.length) log(`定时任务：${cfg.schedules.filter((s) => s.on).length}/${cfg.schedules.length} 个开着`);
 
   const server = startWeb(cfg, dbs, pool);
   const port = await new Promise<number>((r) => {
@@ -94,13 +101,21 @@ export async function start(o: { strict?: boolean; port?: number } = {}): Promis
   let stopping = false;
   let stopBot: (() => void) | null = null;
   let botSync: Promise<void> = Promise.resolve();
-  const syncBot = () => {
+  const syncBot = (restart = false) => {
     botSync = botSync.then(async () => {
+      if (restart && stopBot) { stopBot(); stopBot = null; }
       if (cfg.bot.on && !stopBot && !stopping) stopBot = await startBot(cfg, pool, dbs.bot);
       else if ((!cfg.bot.on || stopping) && stopBot) { stopBot(); stopBot = null; }
     }).catch((e: any) => log(`@机器人 开关失败: ${e.message}`));
   };
-  const offConfig = subscribe((m) => { if (m.type === 'config') syncBot(); });
+  const offConfig = subscribe((m) => {
+    if (m.type !== 'config') return;
+    // 代理改了（或者「跟系统代理」时系统那边换了）：之后起的进程直接用上；@机器人 的长连接是早就起好的，按新代理重连
+    const p = proxy(), changed = p.key !== proxyNow.key;
+    if (changed) log(`代理换成：${p.text}`);
+    proxyNow = p;
+    syncBot(changed);
+  });
   syncBot();
 
   /** 睡到一半被叫醒用 —— 不然停机后要干等一整个 pollMs */
@@ -127,9 +142,29 @@ export async function start(o: { strict?: boolean; port?: number } = {}): Promis
     }
   })();
 
+  /**
+   * 定时任务：每 10 秒看一眼，跨进新的一分钟才对一遍 cron（setInterval 会漂，按分钟号认就不会一分钟跑两次）。
+   * 机器睡着 / 服务关着错过的不补 —— 醒来只看当前这一分钟。配置每轮现取，设置页改了下一分钟就是新的
+   */
+  let lastMin = Math.floor(Date.now() / 60_000);
+  const cron = setInterval(() => {
+    const min = Math.floor(Date.now() / 60_000);
+    if (min === lastMin || stopping) return;
+    lastMin = min;
+    const at = new Date(min * 60_000);
+    for (const s of cfg.schedules) {
+      try {
+        if (s.on && parseCron(s.cron)(at)) runSchedule(cfg, pool, dbs[s.mode ?? 'user'], s);
+      } catch (e: any) {
+        log(`定时「${s.name}」cron 不对，没跑: ${e.message}`);   // 手改 config.json 改坏了才会到这
+      }
+    }
+  }, 10_000);
+
   let stopped: Promise<void> | null = null;
   const stop = () => stopped ??= (async () => {
     stopping = true;
+    clearInterval(cron);
     const draining = drain(); // 同步掐，见 drain 的注释
     syncBot();                // 关长连接
     nap?.();

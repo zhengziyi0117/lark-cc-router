@@ -5,18 +5,20 @@ import { homedir } from 'node:os';
 import { claudeDir } from './bins.ts';
 import { resolve } from 'node:path';
 import { listChats, chatActivity, fetchMessage, replyCard, sendCard, type Chat } from './lark.ts';
-import { snapshot, subscribe, broadcast, finishJob, type Job } from './bus.ts';
+import { snapshot, subscribe, broadcast, finishJob, markSeen, type Job } from './bus.ts';
 import { CardBuilder, buildCard, type CardStatus } from './card.ts';
 import { readTranscript } from './agent.ts';
 import type { Db, Handled } from './db.ts';
-import { canResume, sameThreadProfile, runTest, rerunMessage, judgeFor, stopJob, log, botInfo, inOrder, restingUntil } from './pipeline.ts';
+import { canResume, sameThreadProfile, sessionScope, runTest, rerunMessage, judgeFor, stopJob, log, botInfo, inOrder, restingUntil, runSchedule } from './pipeline.ts';
 import { DEFAULT_JUDGE_PROMPT, DECISION_CN, decisionTarget, judgeTargets } from './judge.ts';
+import { nextRuns, parseCron } from './cron.ts';
+import { envProxy, maskProxy, systemProxy, type ProxyFound } from './proxy.ts';
 import type { Pool } from './store.ts';
 import { status as setupStatus, route as setupRoute } from './setup/index.ts';
 import { workspaceList } from './setup/workspace.ts';
 import {
   DEFAULT_SYSTEM_PROMPT, DECISION_API_BASE, DECISION_API_MODEL, PERMISSION_MODES, ROOT, expandProject, loadConfig, publicApi, publicDecisionApi,
-  resolveChat, routingTemplates, sanitizeConfig, sanitizeDecisionApi, scopeOf, saveConfig, sanitizeApis, argsFor, claudeSettingsFor, apiEnv,
+  resolveChat, routingTemplates, sanitizeConfig, sanitizeDecisionApi, sanitizeProxy, sanitizeSchedules, scopeOf, saveConfig, sanitizeApis, argsFor, claudeSettingsFor, apiEnv,
   isTier, tierEnv, TIERS, type Api, type Config, type DecisionApi, type EditableConfig, type Mode, type ModeName, type Scope,
 } from './config.ts';
 
@@ -82,10 +84,15 @@ async function handle(req: any, res: ServerResponse, cfg: Config, db: Dbs, pool:
   if (path === '/api/chat' && post) return void setChat(await readBody(req), res, cfg, pool);
   if (path === '/api/run' && post) return void run(await readBody(req), res, cfg, pool, db);
   if (path === '/api/stop' && post) return void stop(await readBody(req), res);
+  if (path === '/api/seen' && post) return void see(await readBody(req), res, db);
   if (path === '/api/rerun' && post) return void rerun(await readBody(req), res, cfg, pool, db);
   if (path === '/api/resend' && post) return void resend(await readBody(req), res, cfg, db);
   if (path === '/api/judge' && post) return void judge(await readBody(req), res, cfg);
   if (path === '/api/explain' && post) return void explain(await readBody(req), res, cfg);
+  if (path === '/api/cron' && post) return void cron(await readBody(req), res);
+  if (path === '/api/proxy/test' && post) return void proxyTest(res, cfg);
+  if (path === '/api/schedule' && post) return void setSchedule(await readBody(req), res, cfg, pool);
+  if (path === '/api/schedule/run' && post) return void runNow(await readBody(req), res, cfg, pool, db);
 
   json(res, 404, { error: 'not found' });
 }
@@ -207,25 +214,29 @@ function withHistory(db: Dbs): Job[] {
 
 /** 库里的一行 → 作业。没有逐条事件；posted 库里没存 —— "判了不用回"就等于没往群里发过，其余都发过 */
 function jobFromRow(h: Handled, mode: ModeName): Job {
+  // 定时任务跑的（见 runSchedule）：跟试跑一样没有原会话可回
+  const cron = h.msgId.startsWith('cron-') ? h.who : undefined;
   return {
-    id: h.msgId, chatId: h.chatId, who: h.who, q: h.q, project: '', mode,
+    id: h.msgId, chatId: h.chatId, who: h.who, q: h.q, project: '', mode, ...(cron && { test: true, cron }),
     status: h.status, answer: h.answer, error: h.error,
     events: [], startedAt: h.startedAt, endedAt: h.endedAt, session: h.session, reason: h.reason, judgeMeta: h.judgeMeta,
-    posted: h.status !== 'skipped', sendError: h.sendError, ctx: h.ctx, out: h.out,
+    posted: h.status !== 'skipped', sendError: h.sendError, ctx: h.ctx, out: h.out, seen: h.seen,
   };
 }
 
 /* ---------- 卡片预览 ---------- */
 
 /** 把作业的事件流重新折成卡片 —— 跟群里真实发的走同一个 buildCard，预览不会漂移 */
-function cardForJob(job: Job, status: CardStatus): unknown {
+export function cardForJob(job: Job, status: CardStatus): unknown {
   const b = new CardBuilder();
   b.chrono = job.mode === 'bot';
   for (const ev of job.events) b.push(ev);
   if (!b.text.trim() && job.answer) b.text = job.answer;
   return buildCard({
-    who: job.who, q: job.q, status,
-    text: b.text, process: b.process, tools: b.tools, session: b.session, chrono: b.chrono,
+    who: job.cron ? `定时 · ${job.who}` : job.who, q: job.q, status,   // 跟定时任务第一次发的那张一个标题
+    // 重启后从库里读回来的作业没有事件，session 只剩 job 上那个
+    text: b.text, process: b.process, tools: b.tools, session: b.session || job.session, chrono: b.chrono,
+    bare: !!job.cron,   // 定时任务只放正文，跟第一次发的一样
   });
 }
 
@@ -274,6 +285,10 @@ export function editorConfig(cfg: Config) {
     /** 可选：Google Gemini Decisions API（密钥只说有没有） */
     decisionApi: publicDecisionApi(cfg.decisionApi),
     decisionApiDefaults: { baseUrl: DECISION_API_BASE, model: DECISION_API_MODEL },
+    schedules: cfg.schedules,
+    /** 代理：选的哪种 + 环境变量 / 系统里各是什么（页面按选的那种算「现在走哪个」；账号密码打码） */
+    proxy: cfg.proxy ?? { mode: 'env' },
+    proxyInfo: { env: maskFound(envProxy()), system: maskFound(systemProxy()) },
     user: modeView(cfg, 'user'),
     /** name：认出来的机器人叫什么（没开 / 还没认出来 = 空） */
     bot: { ...modeView(cfg, 'bot'), name: botInfo()?.name ?? '' },
@@ -290,6 +305,26 @@ export function editorConfig(cfg: Config) {
   };
 }
 
+const maskFound = (f: ProxyFound): ProxyFound => (f.url ? { ...f, url: maskProxy(f.url) } : f);
+
+/**
+ * 代理「测一下」：从这个进程按现在存上的代理打飞书开放平台和配了的网关（它们跟 claude、lark-cli 走同一个代理）。
+ * 只看通不通、多快，不看返回什么 —— 401 / 404 也说明网络到了
+ */
+async function proxyTest(res: ServerResponse, cfg: Config): Promise<void> {
+  const targets = [['飞书开放平台', 'https://open.feishu.cn'], ...cfg.apis.filter((a) => a.baseUrl).slice(0, 3).map((a) => [a.name, a.baseUrl!])];
+  const results = await Promise.all(targets.map(async ([name, url]) => {
+    const t0 = Date.now();
+    try {
+      const r = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(6000), redirect: 'manual' });
+      return { name, url, ok: true, detail: `HTTP ${r.status}`, ms: Date.now() - t0 };
+    } catch (e: any) {
+      return { name, url, ok: false, detail: e.name === 'TimeoutError' ? '6 秒没连上' : (e.cause?.code || e.cause?.message || e.message), ms: Date.now() - t0 };
+    }
+  }));
+  json(res, 200, { results });
+}
+
 /**
  * 真会跑起来的那些「会话 → 模板」：每个开着的入口的白名单；开了「所有私聊 / 所有群」的话，
  * 没勾的会话走默认模板，默认模板也算在用。@我 关着也照算它的白名单 —— 关只是暂停，配置得是好的
@@ -303,7 +338,7 @@ function inUse(c: Pick<Config, 'templates' | 'user' | 'bot'>) {
 }
 
 /** 落盘 + 热更新 + 推给所有页面。返回用到的项目里不存在的路径 */
-function commit(patch: Partial<EditableConfig & Pick<Config, 'apis' | 'decisionApi'>>, cfg: Config, pool: Pool): string[] {
+function commit(patch: Partial<EditableConfig & Pick<Config, 'apis' | 'decisionApi' | 'schedules' | 'proxy'>>, cfg: Config, pool: Pool): string[] {
   saveConfig(patch);
   // 热更新：轮询循环每轮读 cfg.pollMs（当前这一觉睡完就换），并发上限直接改 Pool
   Object.assign(cfg, loadConfig(), { me: cfg.me }); // me 不在文件里，是启动时从 lark-cli 认的
@@ -345,11 +380,16 @@ async function save(body: any, res: ServerResponse, cfg: Config, pool: Pool): Pr
   if (a?.errors.length) return void json(res, 400, { error: a.errors.join('；') });
   const d = decisionApiFrom(body, cfg);
   if (d?.error) return void json(res, 400, { error: d.error });
+  // 没传 = 不动（别的地方的保存不该把定时任务清掉）
+  const sch = Array.isArray(body?.schedules) ? sanitizeSchedules(body.schedules) : undefined;
+  if (sch?.errors.length) return void json(res, 400, { error: sch.errors.join('；') });
+  const px = body?.proxy ? sanitizeProxy(body.proxy) : undefined;   // 没传 = 不动
+  if (px?.error) return void json(res, 400, { error: px.error });
   if (a) for (const t of Object.values<any>(body?.templates ?? {})) if (t && a.renamed.has(t.api)) t.api = a.renamed.get(t.api);
   const next = sanitizeConfig(body, a ? { ...cfg, apis: a.apis } : cfg);
   const err = noProjectError(next);
   if (err) return void json(res, 400, { error: err });
-  const warnings = commit({ ...next, ...(a ? { apis: a.apis } : {}), ...(d ? { decisionApi: d.decisionApi } : {}) }, cfg, pool);
+  const warnings = commit({ ...next, ...(a ? { apis: a.apis } : {}), ...(d ? { decisionApi: d.decisionApi } : {}), ...(sch ? { schedules: sch.schedules } : {}), ...(px ? { proxy: px.proxy } : {}) }, cfg, pool);
   log(`config saved: @我 ${next.user.on ? `${Object.keys(next.user.chats).length} 个会话` : '关'}, @机器人 ${next.bot.on ? '开' : '关'}, ${Object.keys(next.templates).length} 个模板`);
   json(res, 200, { ok: true, warnings });
 }
@@ -390,10 +430,11 @@ function run(body: any, res: ServerResponse, cfg: Config, pool: Pool, db: Dbs): 
   const chatId = String(body?.chatId ?? '').trim();
   // 从作业接着问时沿用它的入口，避免同一会话在两个入口绑了不同执行器。
   const mode = body?.mode === 'bot' ? 'bot' : 'user';
-  const sc = trialScope(cfg, body, chatId);
+  const resume = String(body?.resume ?? '').trim();
+  // 接着问：那次是定时任务单独指定模板跑的，就还用它（见 sessionScope）。页面上显式选了模板的以页面为准
+  const sc = body?.template ? trialScope(cfg, body, chatId) : sessionScope(trialScope(cfg, body, chatId), db[mode], resume, chatId);
   const template = resolveChat(sc, chatId);
   const project = String(body?.project ?? '').trim() || template.project;
-  const resume = String(body?.resume ?? '').trim();
   if (resume && !canResume(db[mode], resume, template.agent, project)) {
     return void json(res, 400, { error: '接着问需要选择原会话的执行器和项目' });
   }
@@ -442,8 +483,11 @@ async function resend(body: any, res: ServerResponse, cfg: Config, db: Dbs): Pro
   const card = cardForJob(job, !job.error || job.error.startsWith('飞书卡片') ? 'done' : 'failed');
   try {
     if (job.test) {
-      if (!cfg.me) throw new Error('飞书还没登录（lark-cli），认不出你是谁');
-      await sendCard(cfg.me, card);
+      // 定时任务回它的会话、用它的身份；别的发给我自己
+      const to = job.cron && job.chatId ? job.chatId : cfg.me;
+      if (!to) throw new Error('飞书还没登录（lark-cli），认不出你是谁');
+      const msg = await sendCard(to, card, job.cron ? mode : 'user');
+      if (job.cron) db[mode].delivered(id, msg);
     } else {
       if (!/^om_[\w-]+$/.test(id)) throw new Error('消息 id 不对');
       const m = await fetchMessage(id, mode);
@@ -461,6 +505,16 @@ async function resend(body: any, res: ServerResponse, cfg: Config, db: Dbs): Pro
 }
 
 /** 后台终止一个在跑的作业（群里 @ 的或试跑的） */
+/** 失败的看过了：内存里的（开着的页面跟着减计数）和库里的（重启后还算看过）都记上。试跑不落库，只记内存 */
+export function see(body: any, res: ServerResponse, db: Dbs): void {
+  const id = String(body?.id ?? '');
+  if (!id) return void json(res, 400, { error: '缺 id' });
+  markSeen(id);
+  db.user.see(id);
+  db.bot.see(id);
+  json(res, 200, { ok: true });
+}
+
 function stop(body: any, res: ServerResponse): void {
   const id = String(body?.id ?? '');
   if (!stopJob(id)) return void json(res, 409, { error: '没在跑（跑完了，或者还在判定那一两秒，稍后再点）' });
@@ -486,6 +540,47 @@ async function judge(body: any, res: ServerResponse, cfg: Config): Promise<void>
   json(res, 200, { decision: v.decision, label: DECISION_CN[v.decision], reason: v.reason, meta: v.meta });
 }
 
+/* ---------- 定时任务 ---------- */
+
+/** 编辑框里的 cron：校验 + 算接下来几次 */
+function cron(body: any, res: ServerResponse): void {
+  const expr = String(body?.cron ?? '').trim();
+  try {
+    parseCron(expr);
+  } catch (e: any) {
+    return void json(res, 400, { cron: expr, error: e.message });
+  }
+  json(res, 200, { cron: expr, next: nextRuns(expr).map((d) => d.getTime()) });
+}
+
+/**
+ * 改一个定时任务，立刻生效（左栏点进定时任务后，中栏那排开关 / 编辑框 / 删掉）。跟会话头上的开关一样不走整份保存 ——
+ * 设置里可能还有没保存的改动。from = 原来的名字（新建不传）；delete = 删掉它。放回原位置，左栏顺序不跳
+ */
+function setSchedule(body: any, res: ServerResponse, cfg: Config, pool: Pool): void {
+  const from = String(body?.from ?? '');
+  const i = from ? cfg.schedules.findIndex((x) => x.name === from) : -1;
+  if (from && i < 0) return void json(res, 404, { error: `没有定时任务「${from}」（可能刚被删了）` });
+  const next: unknown[] = [...cfg.schedules];
+  if (body?.delete) next.splice(i, 1);
+  else if (i >= 0) next[i] = body?.schedule;
+  else next.push(body?.schedule);
+  const { schedules, errors } = sanitizeSchedules(next);
+  if (errors.length) return void json(res, 400, { error: errors.join('；') });
+  commit({ schedules }, cfg, pool);
+  log(`定时任务 ${body?.delete ? `删了「${from}」` : `${from ? '改了' : '加了'}「${schedules[i >= 0 ? i : schedules.length - 1].name}」`}`);
+  json(res, 200, { ok: true });
+}
+
+/** 「立即跑一次」：跑存着的那份，不等 cron */
+function runNow(body: any, res: ServerResponse, cfg: Config, pool: Pool, db: Dbs): void {
+  const s = cfg.schedules.find((x) => x.name === String(body?.name ?? ''));
+  if (!s) return void json(res, 404, { error: '没有这个定时任务' });
+  const id = runSchedule(cfg, pool, db[s.mode ?? 'user'], s);
+  if (!id) return void json(res, 409, { error: '上一次还没跑完' });
+  json(res, 200, { id });
+}
+
 /* ---------- 实际生效 ---------- */
 
 /** 页面上那份模板 + 那份 API 来源表（都可能还没保存）→ 实际会怎么跑 */
@@ -502,6 +597,7 @@ function explain(body: any, res: ServerResponse, cfg: Config): void {
 
 export interface Line { k: string; v: string; bad?: boolean; code?: boolean }
 const PERM_CN: Record<string, string> = { plan: '只读', auto: '可改', bypassPermissions: '全放开', 'read-only': '只读', 'workspace-write': '可改', 'danger-full-access': '全放开' };
+const TIER_CN: Record<string, string> = { default: '标准', priority: 'Fast' };
 const hhmm = (t: number) => new Date(t).toTimeString().slice(0, 5);
 
 /**
@@ -521,7 +617,10 @@ export function explainTemplate(cfg: Config, draft: unknown): Line[] {
   if (r.agent === 'codex') {
     add('执行器', 'Codex：用本机 Codex 自己的登录、模型和 MCP，不走「API 来源」');
     add('权限', `${PERM_CN[r.codexSandbox]}（${r.codexSandbox} 沙箱）`);
-    add('模型', (r.model || '跟随 Codex 设置') + (r.codexEffort ? ` · 推理强度 ${r.codexEffort}` : ''));
+    // 实测：这两档下 Codex 调 MCP 要人批准，后台没人批（approvalPolicy 固定 never），全被拒 —— 跑出来只会说「没权限」
+    if (r.codexSandbox !== 'danger-full-access') add('MCP', 'Codex 在这一档调 MCP 要人批准，后台没人能批，会全被拒（查库、日志、监控都用不了）。要用 MCP 得选「全放开」', true);
+    add('模型', (r.model || '跟随 Codex 设置') + (r.codexEffort ? ` · 推理强度 ${r.codexEffort}` : '')
+      + ` · 速度 ${r.codexTier ? TIER_CN[r.codexTier] ?? r.codexTier : '跟随 Codex 设置'}`);
   } else {
     add('执行器', 'Claude Code');
     add('权限', `${PERM_CN[r.permissionMode] ?? r.permissionMode}（--permission-mode ${r.permissionMode}）`);
@@ -538,15 +637,15 @@ export function explainTemplate(cfg: Config, draft: unknown): Line[] {
   if (!r.judge) add('判定', '关：每条都直接交给执行器');
   else {
     const dt = decisionTarget(cfg.decisionApi);
-    const ts = judgeTargets(order);
-    const gwText = ts.map(({ api, model }) => `${api ? `「${api.name}」` : 'claude 自己配的网关'}上的 ${model}`).join('，不行换 ');
+    const ts = judgeTargets(order, cfg.decisionApi?.llm);
+    const gwText = ts.map(({ name, model }) => `${name ?? 'claude 自己配的网关'}上的 ${model}`).join('，不行换 ');
     if (dt) add('判定', `Google Decisions API（${dt.model}）${gwText ? `，不行回退到 ${gwText}` : ''}`);
     else if (cfg.decisionApi?.on) {
       add('判定', gwText
         ? `Google Decisions API 已开启但还没填 API Key，当前回退到 ${gwText}`
         : 'Google Decisions API 已开启但还没填 API Key，且没有网关可回退：每条都会按「要回」处理', true);
     } else if (!ts.length) {
-      add('判定', '没有网关可打（订阅不能直接调 API）：每条都会按「要回」处理。去「常规」开 Google Decisions API，或去 Claude Code 页的「API 来源」加一个网关，或者关掉判定', true);
+      add('判定', '没有网关可打（订阅不能直接调 API）：每条都会按「要回」处理。去「判定」页填一个接口，或者关掉判定', true);
     } else add('判定', gwText);
   }
   return out;

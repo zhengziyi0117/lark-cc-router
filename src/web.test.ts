@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { allowed, apisFrom, decisionApiFrom, explainTemplate } from './web.ts';
+import { allowed, apisFrom, cardForJob, decisionApiFrom, explainTemplate, see } from './web.ts';
+import { Db } from './db.ts';
 import { publicApi, type Config } from './config.ts';
 
 const H = 'http://127.0.0.1:8787';
@@ -81,4 +82,29 @@ test('实际生效：开启 Google Decisions API 后纯订阅也能判定；没�
   } finally {
     if (prev === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = prev;
   }
+});
+
+test('重发卡片：重启后读回来的作业没有事件，session 和正文从作业上补；定时任务只放正文', () => {
+  const job = { id: 'cron-x', chatId: 'oc_g', who: '巡检', q: '看下卡单', project: '/p', status: 'done', answer: '有 3 单卡住', events: [], startedAt: 0, session: 'codex:abc', cron: '巡检', test: true } as const;
+  const s = JSON.stringify(cardForJob({ ...job, events: [] }, 'done'));
+  assert.match(s, /定时 · 巡检/);
+  assert.match(s, /有 3 单卡住/);
+  assert.match(s, /Codex session abc/);
+  assert.doesNotMatch(s, /看下卡单/, '定时任务不带任务原文');
+  assert.match(JSON.stringify(cardForJob({ ...job, events: [], cron: undefined, test: false }, 'done')), /看下卡单[\s\S]*Codex session abc/, '普通作业照旧');
+});
+
+test('失败的看过了：记进它所在的那个库，重启读回来还算看过；另一个库、没看的都不动', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lcr-seen-'));
+  const db = { user: new Db(dir), bot: new Db(dir, 'bot.db') };
+  for (const id of ['om_a', 'om_b']) { db.bot.claim({ msgId: id, chatId: 'oc_1', who: '张三', q: '?' }); db.bot.settle(id, 'failed', undefined, '进程中断'); }
+  let code = 0;
+  const res = { writeHead: (c: number) => { code = c; }, end: () => {} } as any;
+  see({ id: 'om_a' }, res, db);
+  assert.equal(code, 200);
+  const seen = Object.fromEntries(db.bot.recent().map((h) => [h.msgId, h.seen]));
+  assert.deepEqual(seen, { om_a: true, om_b: false });
+  assert.equal(db.user.recent().length, 0);
+  see({}, res, db);
+  assert.equal(code, 400);
 });

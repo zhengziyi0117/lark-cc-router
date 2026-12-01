@@ -1,7 +1,9 @@
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import type { ProxyConfig, ProxyMode } from './proxy.ts';
 import { homedir } from 'node:os';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseCron } from './cron.ts';
 
 /** 代码在哪：page.html、node_modules 这些跟着代码走 */
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -65,10 +67,13 @@ export const DECISION_API_MODEL = 'gemini-decision-1';
 export const tierEnv = (t: Tier) => `ANTHROPIC_DEFAULT_${t.toUpperCase()}_MODEL`;
 
 /**
- * 可选：Google Gemini Decisions API（专做四选一分类，0 输出 token，不依赖 Anthropic 网关）。
- * 开启后「先判定要不要回」优先走它，失败再回退到原来的 Anthropic 网关。
+ * 判定用什么判（设置里的「判定」页）：
+ *   on = true  → Google Gemini Decisions API：专做四选一，带每个选项的概率；失败回退到下面的大模型接口
+ *   on 没开    → 大模型接口：让模型直接说结论，没有概率
+ * 大模型接口没填地址 = 用 API 来源里的网关（haiku 那档）；填了就只打这一个
  */
 export interface DecisionApi {
+  /** 用 Google Decisions API 判 */
   on?: boolean;
   /** Google AI Studio API Key。不下发到 web 页面 */
   apiKey?: string;
@@ -76,7 +81,10 @@ export interface DecisionApi {
   baseUrl?: string;
   /** 默认 gemini-decision-1 */
   model?: string;
+  llm?: JudgeLlm;
 }
+/** 判定自己填的大模型接口。format 不写 = Anthropic Messages（POST {baseUrl}/v1/messages）；openai = POST {baseUrl}/chat/completions */
+export interface JudgeLlm { format?: 'openai'; baseUrl?: string; token?: string; model?: string }
 
 /**
  * 一个 API 来源。按 Config.apis 的顺序用：这个额度用完 / 限流 / 鉴权失败，自动换下一个接着跑（见 pipeline 的 runOnApis）。
@@ -98,6 +106,8 @@ export interface Template {
   agent?: Agent;
   codexSandbox?: CodexSandbox;
   codexEffort?: string;
+  /** Codex 速度档（service tier）：priority = Fast，default = 标准。不填跟随 Codex 配置 */
+  codexTier?: string;
   /** 查哪个项目 */
   project?: string;
   /**
@@ -130,6 +140,7 @@ export interface Resolved {
   agent: Agent;
   codexSandbox: CodexSandbox;
   codexEffort?: string;
+  codexTier?: string;
   project: string;
   model: string;
   permissionMode: PermissionMode;
@@ -143,6 +154,26 @@ export interface Resolved {
 }
 
 export type ModeName = 'user' | 'bot';
+
+/**
+ * 定时任务：按 cron 自动跑一次 CC（巡检之类），结果卡片发进它所属的会话。挂在会话上：
+ * 哪个会话（chatId，空 = 发给我自己）、谁来发（mode：我本人 / 机器人）、用哪个模板（必选 —— 巡检跟回消息要的执行器 / 权限 / 提示词往往不一样）。
+ */
+export interface Schedule {
+  /** 名字，唯一。卡片标题、后台作业列表都用它 */
+  name: string;
+  on: boolean;
+  /** 五段 cron，本机时区（见 cron.ts） */
+  cron: string;
+  /** 用哪个模板跑（项目、权限、模型、API 来源都跟它走）。必选；后来被删了就报错不跑，不悄悄换成别的 */
+  template: string;
+  /** 让它干什么 */
+  prompt: string;
+  /** 属于哪个会话、发到哪（`oc_…`，群和私聊都是）。不填 = 发给我自己 */
+  chatId?: string;
+  /** 谁来发：不填 = 我本人；bot = 机器人（得在那个群里），记录进 bot.db，群里 @机器人 追问能接上 */
+  mode?: 'bot';
+}
 
 /** 一个入口自己的那份配置 */
 export interface Mode {
@@ -181,6 +212,10 @@ export interface Config {
   apis: Api[];
   /** 可选：Google Gemini Decisions API（用于「先判定要不要回」） */
   decisionApi?: DecisionApi;
+  /** 定时任务 */
+  schedules: Schedule[];
+  /** 代理（设置「常规」里选）。没有 = 跟启动时的环境变量，见 proxy.ts */
+  proxy?: ProxyConfig;
 }
 
 /**
@@ -204,6 +239,7 @@ const DEFAULTS: Config = {
   stateDir: 'state',
   templates: { 通用: {} },
   apis: [],
+  schedules: [],
   user: { on: true, defaultTemplate: '通用', chats: {}, allP2p: false, allGroups: false },
   // 机器人默认关：它背后是能跑命令的 CC，谁都能私聊它，得自己确认过模板再开。
   // 开了之后默认谁找都回 —— 群里得有人把它拉进去，本身就是一道闸
@@ -225,6 +261,7 @@ export function resolveChat(cfg: Pick<Scope, 'chats' | 'templates' | 'defaultTem
     agent: t.agent === 'codex' ? 'codex' : 'claude',
     codexSandbox: CODEX_SANDBOXES.includes(t.codexSandbox!) ? t.codexSandbox! : 'read-only',
     ...(t.agent === 'codex' && t.codexEffort && { codexEffort: t.codexEffort }),
+    ...(t.agent === 'codex' && t.codexTier && { codexTier: t.codexTier }),
     project: t.project ?? '',
     model: t.model ?? '',
     permissionMode: t.permissionMode ?? 'auto',
@@ -282,6 +319,7 @@ export function argsFor(cfg: Parameters<typeof resolveChat>[0], chatId: string, 
 export const publicApi = (a: Api) => ({ name: a.name, kind: a.kind, baseUrl: a.baseUrl ?? '', models: a.models ?? {}, hasToken: !!a.token });
 export const publicDecisionApi = (d?: DecisionApi) => ({
   on: !!d?.on, baseUrl: d?.baseUrl ?? '', model: d?.model ?? '', hasKey: !!d?.apiKey,
+  llm: { format: d?.llm?.format ?? '', baseUrl: d?.llm?.baseUrl ?? '', model: d?.llm?.model ?? '', hasToken: !!d?.llm?.token },
 });
 
 /** 一个 API 来源要给 claude 的环境变量：地址 / 令牌 + 档位映射 */
@@ -450,7 +488,7 @@ export function loadConfig(path = CONFIG_PATH): Config {
 }
 
 /** web UI 保存用：只改传进来的键，其它键原样留在文件里（老键顺手迁掉）。API 来源只在设置的「API」页改（setup/auth.ts） */
-export function saveConfig(patch: Partial<EditableConfig & Pick<Config, 'apis' | 'decisionApi'>>, path = CONFIG_PATH): void {
+export function saveConfig(patch: Partial<EditableConfig & Pick<Config, 'apis' | 'decisionApi' | 'schedules' | 'proxy'>>, path = CONFIG_PATH): void {
   const raw = migrate(rawConfig(path) as Record<string, any>);
   const next: Record<string, unknown> = { ...raw, ...patch };
   if ('decisionApi' in patch && patch.decisionApi === undefined) delete next.decisionApi;
@@ -476,6 +514,7 @@ export function sanitizeConfig(body: any, cfg: Config): EditableConfig {
     if (o.agent === 'codex') t.agent = 'codex';
     if (o.codexSandbox !== 'read-only' && CODEX_SANDBOXES.includes(o.codexSandbox)) t.codexSandbox = o.codexSandbox;
     if (typeof o.codexEffort === 'string' && /^[\w-]{1,64}$/.test(o.codexEffort)) t.codexEffort = o.codexEffort;
+    if (typeof o.codexTier === 'string' && /^[\w-]{1,64}$/.test(o.codexTier)) t.codexTier = o.codexTier;
     if (str(o.project)) t.project = str(o.project);
     if (o.agent === 'codex' ? typeof o.model === 'string' && /^\S{1,256}$/.test(o.model.trim()) : isModelName(o.model)) t.model = o.model.trim();
     if (PERMISSION_MODES.includes(o.permissionMode)) t.permissionMode = o.permissionMode;
@@ -557,6 +596,48 @@ export function sanitizeApis(list: unknown, cur: Api[]): { apis: Api[]; errors: 
  * Google Decisions API 配置过一遍。apiKey 页面上拿不到原值：没传 = 沿用已存的，传空串才是清掉。
  * 什么都没设就返回 undefined，让 config.json 保持干净。
  */
+/**
+ * 页面上传来的定时任务表过一遍。坏的不悄悄丢（丢了用户以为存上了）：名字空 / 重、cron 认不出、发到的不是群 id、
+ * 没写要干什么，都报出来、整份不收。模板没了不算错 —— 跑的时候跟 @我 的默认模板走
+ */
+export function sanitizeSchedules(raw: unknown): { schedules: Schedule[]; errors: string[] } {
+  const schedules: Schedule[] = [];
+  const errors: string[] = [];
+  for (const o of Array.isArray(raw) ? raw as any[] : []) {
+    const name = str(o?.name);
+    const label = name || '（没名字）';
+    const cron = str(o?.cron).replace(/\s+/g, ' ');
+    const chatId = str(o?.chatId);
+    if (!name) errors.push('定时任务要有名字');
+    else if (schedules.some((x) => x.name === name)) errors.push(`定时任务「${name}」重名了`);
+    try { parseCron(cron); } catch (e: any) { errors.push(`定时任务「${label}」的 cron 不对：${e.message}`); }
+    if (chatId && !/^oc_[\w-]+$/.test(chatId)) errors.push(`定时任务「${label}」的会话 id 不对`);
+    if (!str(o?.prompt)) errors.push(`定时任务「${label}」没写要干什么`);
+    if (!str(o?.template)) errors.push(`定时任务「${label}」没选模板`);
+    const s: Schedule = { name, on: o?.on === true, cron, template: str(o?.template), prompt: str(o?.prompt) };
+    if (chatId) s.chatId = chatId;
+    if (o?.mode === 'bot') s.mode = 'bot';
+    schedules.push(s);
+  }
+  return { schedules, errors };
+}
+
+/** 代理。地址 / 例外切到别的模式也留着，切回「手填」还在。socks 不收：Node 和 claude 认的环境变量代理都只认 http(s) */
+export function sanitizeProxy(raw: unknown): { proxy?: ProxyConfig; error?: string } {
+  const o = (raw ?? {}) as any;
+  const mode: ProxyMode = ['system', 'manual', 'off'].includes(o.mode) ? o.mode : 'env';
+  // 例外里写成了代理那种 http://主机:端口（实测有人这么填）：NO_PROXY 不认协议头，去掉只留主机
+  const noProxy = str(o.noProxy).replace(/\s+/g, '').split(',').map((e) => e.replace(/^[a-z]+:\/\//i, '').replace(/\/$/, '')).filter(Boolean).join(',');
+  const url = str(o.url);
+  if (url) {
+    let u: URL;
+    try { u = new URL(url); } catch { return { error: '代理地址要像 http://proxy.example.com:8080' }; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return { error: '代理只支持 http:// 或 https://（不支持 socks）' };
+  }
+  if (!/^[\w.\-*:,/\[\]]*$/.test(noProxy)) return { error: '「不走代理的地址」只能写域名、IP，逗号隔开' };
+  return { proxy: { mode, ...(url && { url }), ...(noProxy && { noProxy }) } };
+}
+
 export function sanitizeDecisionApi(raw: unknown, cur?: DecisionApi): { decisionApi?: DecisionApi; error?: string } {
   const o = (raw ?? {}) as any;
   const on = o.on === true;
@@ -570,5 +651,15 @@ export function sanitizeDecisionApi(raw: unknown, cur?: DecisionApi): { decision
   if (apiKey) out.apiKey = apiKey;
   if (baseUrl && baseUrl !== DECISION_API_BASE) out.baseUrl = baseUrl;
   if (model && model !== DECISION_API_MODEL) out.model = model;
+  const l = (o.llm ?? {}) as any;
+  const lUrl = str(l.baseUrl).replace(/\/+$/, '');
+  if (lUrl && !/^https?:\/\/\S+$/.test(lUrl)) return { error: '判定接口的地址要是 http(s)://…' };
+  const lModel = str(l.model);
+  if (lModel && !isModelName(lModel)) return { error: '判定接口的模型名不对' };
+  if (lUrl && !lModel) return { error: '自己填了判定接口，也得填模型' };
+  const token = typeof l.token === 'string' ? l.token.trim() : (cur?.llm?.token ?? '');
+  // 地址空着 = 用 API 来源；模型、令牌照存，切回自己填不用重输
+  const llm: JudgeLlm = { ...(l.format === 'openai' && { format: 'openai' as const }), ...(lUrl && { baseUrl: lUrl }), ...(lModel && { model: lModel }), ...(token && { token }) };
+  if (Object.keys(llm).length) out.llm = llm;
   return { decisionApi: Object.keys(out).length ? out : undefined };
 }

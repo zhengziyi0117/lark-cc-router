@@ -153,7 +153,7 @@ if (location.hash === '#cfg') openSettings('排障');
 if (location.hash === '#cfg-general') openSettings(GENERAL);
 if (location.hash === '#cfg-adv') { advOpen = true; openSettings('排障'); document.getElementById('set-body').scrollTop = 9999; }
 if (location.hash === '#chat') setTimeout(() => document.querySelectorAll('#groups .grp')[2].click(), 300);
-if (location.hash === '#run') document.getElementById('btn-run').click();
+if (location.hash === '#run') openRun();
 </script></body>`);
 
 mkdirSync(OUT, { recursive: true });

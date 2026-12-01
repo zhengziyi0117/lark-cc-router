@@ -113,6 +113,8 @@ export interface CardInput {
   streaming?: boolean;
   /** 按时间顺序排（机器人的卡片）：过程在上、结论在下。正文怎么取见 CardBuilder.chrono */
   chrono?: boolean;
+  /** 只放正文 + session：不带原问题那行和过程（定时任务 —— 群里看结论就够，过程在网页上；卡片也小） */
+  bare?: boolean;
 }
 
 /**
@@ -121,11 +123,37 @@ export interface CardInput {
  */
 export const BODY_ID = 'body';
 export const PROC_ID = 'proc';
-const panel = (title: string, el: unknown) => ({
+
+/** 飞书：「单个富文本组件中，最多可放置四个表格」—— 超了整张卡片拒收（230099 / 11310 card table number over limit） */
+const MAX_TABLES = 4;
+const TABLE_SEP = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$|^\s*\|\s*:?-{3,}:?\s*\|\s*$/;
+/**
+ * 按表格数切段：攒满 4 张表，第 5 张从新的一段开始（代码块里的不算表）。每段一个 markdown 组件，挨着放看着还是一篇。
+ * 限制只按组件算（文档原话），一张卡片里拆几段没见到上限 —— ponytail: 没真发验证过多段，要是整卡也有上限再退回代码块
+ */
+export function splitTables(md: string): string[] {
+  const lines = md.split('\n');
+  const parts: string[][] = [[]];
+  let fence = false, n = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
+    if (!fence && l.includes('|') && TABLE_SEP.test(lines[i + 1] ?? '') && n++ === MAX_TABLES) { parts.push([]); n = 1; }
+    parts.at(-1)!.push(l);
+  }
+  return parts.map((p) => p.join('\n'));
+}
+/**
+ * 正文 / 过程的 markdown 组件。第一段用 id 本身（流式卡片往它里打字），后面的段 id 带序号 ——
+ * 跑的时候出现第 5 张表，骨架变了，KitStream 整卡替换一次，之后接着打字
+ */
+const mds = (id: string, content: string, extra?: object) =>
+  splitTables(content).map((c, i) => ({ tag: 'markdown', element_id: i ? `${id}${i + 1}` : id, content: c, ...extra }));
+const panel = (title: string, els: unknown[]) => ({
   tag: 'collapsible_panel',
   expanded: false,
   header: { title: { tag: 'plain_text', content: title } },
-  elements: [el],
+  elements: els,
 });
 
 /**
@@ -149,16 +177,16 @@ const STREAMING_CONFIG = { print_frequency_ms: { default: 30 }, print_step: { de
  */
 function assemble(s: CardInput, text: string, process: string): any {
   const { title, template } = titleFor(s.status);
-  const elements: unknown[] = [
+  const elements: unknown[] = s.bare ? [] : [
     { tag: 'markdown', text_size: 'notation', content: `> <font color='grey'>${esc(clip(oneLine(s.q), 240))}</font>` },
   ];
   // 结论全文直接露出来，过程收进面板想看自己点开
-  elements.push({ tag: 'markdown', element_id: BODY_ID, content: text });
+  elements.push(...mds(BODY_ID, text));
 
   // 一次工具都没调也有可能 —— 光想了几段就答了。那时候别写"0 次工具调用"。
   // 流式卡片跑的时候不写次数：次数一变就得整卡重写，正在打的字会被打断（见 KitStream）
   const counted = s.tools && !(s.streaming && s.status === 'running');
-  if (process) elements.push(panel(counted ? `过程 · ${s.tools} 次工具调用` : '过程', { tag: 'markdown', element_id: PROC_ID, content: process, text_size: 'notation' }));
+  if (process) elements.push(panel(counted ? `过程 · ${s.tools} 次工具调用` : '过程', mds(PROC_ID, process, { text_size: 'notation' })));
 
   // session id 贴在最下面：想接着问的人可以 `claude --resume` 它，不用从零重查
   if (s.session) {
@@ -193,7 +221,7 @@ const overhead = (s: CardInput) => bytes(JSON.stringify(assemble(s, '', '')));
 export function buildCard(s: CardInput): unknown {
   const tail = s.status === 'running';
   const body = s.text.trim() || (tail ? '_正在处理…_' : '_没有输出_');
-  const raw = s.process.trim();
+  const raw = s.bare ? '' : s.process.trim();
   // 机器人的卡片（过程已经是精简版）：过程吃正文剩下的全部，超了丢最老的步骤，跑完也是 —— 最后几步离结论最近
   const cap = s.chrono ? MAX_BYTES : MAX_PROCESS_BYTES;
   const procTail = tail || !!s.chrono;

@@ -24,6 +24,8 @@ export interface Handled {
   /** 用量（token）：最后一次调模型时的上下文、一共输出了多少。跑着就在写，见 agent 的 Usage */
   ctx?: number;
   out?: number;
+  /** 失败的在 web UI 上看过了：不再算进红色计数、不进「没看的失败」筛选 */
+  seen?: boolean;
 }
 
 /**
@@ -78,7 +80,7 @@ export class Db {
     const cols = new Set((this.db.prepare(`PRAGMA table_info(handled)`).all() as any[]).map((c) => c.name));
     // card_msg / card_entity：发出去的卡片（消息 id；机器人的流式卡片还有卡片实体 id），死在半路时启动后靠它补收尾
     for (const c of ['session_id', 'reason', 'card_msg', 'card_entity', 'send_error', 'judge_meta']) if (!cols.has(c)) this.db.exec(`ALTER TABLE handled ADD COLUMN ${c} TEXT`);
-    for (const c of ['ctx_tokens', 'out_tokens']) if (!cols.has(c)) this.db.exec(`ALTER TABLE handled ADD COLUMN ${c} INTEGER`);
+    for (const c of ['ctx_tokens', 'out_tokens', 'seen_at']) if (!cols.has(c)) this.db.exec(`ALTER TABLE handled ADD COLUMN ${c} INTEGER`);
     // 老版本 session 只在跑完时落库，进程死在半路的作业没有 —— 卡片发出去过的，从锚点表找回来（web UI 接着问要靠它）
     this.db.exec(`UPDATE handled SET session_id = (SELECT session_id FROM threads WHERE thread_id = handled.card_msg)
                   WHERE session_id IS NULL AND card_msg IS NOT NULL`);
@@ -193,6 +195,11 @@ export class Db {
       .run(k, JSON.stringify(v));
   }
 
+  /** web UI 上点开看过了（只对失败的有意义）。不在这个库里的 id 什么也不做 */
+  see(msgId: string): void {
+    this.db.prepare(`UPDATE handled SET seen_at = ? WHERE msg_id = ? AND seen_at IS NULL`).run(Date.now(), msgId);
+  }
+
   recent(limit = 50): Handled[] {
     // rowid 兜底：同一毫秒认领的两条，光按 started_at 排不出先后
     return this.rows(`SELECT * FROM handled ORDER BY started_at DESC, rowid DESC LIMIT ?`, limit);
@@ -215,6 +222,7 @@ export class Db {
       sendError: r.send_error ?? undefined,
       ctx: r.ctx_tokens ?? undefined,
       out: r.out_tokens ?? undefined,
+      seen: r.seen_at != null,
     }));
   }
 

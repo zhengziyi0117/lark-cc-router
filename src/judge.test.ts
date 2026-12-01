@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { callDecisionApi, credentials, decisionTarget, judgeInput, parseDecisionAnswer, parseVerdict, pingDecisionApi, DEFAULT_JUDGE_PROMPT } from './judge.ts';
+import { callDecisionApi, callJudge, credentials, judgeTargets, decisionTarget, judgeInput, parseDecisionAnswer, parseVerdict, pingDecisionApi, DEFAULT_JUDGE_PROMPT } from './judge.ts';
 
 test('判定结果：包了代码块、前面带话都认得出来；不认识的结论不收', () => {
   assert.deepEqual(parseVerdict('\u0060\u0060\u0060json\n{"decision":"skip","reason":"闲聊"}\n\u0060\u0060\u0060'), { decision: 'skip', reason: '闲聊' });
@@ -115,6 +115,30 @@ test('Google Decisions API：单次请求并发发 4 题并带 x-goog-api-key', 
     const ping = await pingDecisionApi({ apiKey: 'AIza-test' });
     assert.equal(ping.ok, true);
     assert.match(ping.detail, /gemini-decision-1.*0 tokens/);
+  } finally {
+    globalThis.fetch = orig;
+  }
+});
+
+test('判定自己填的接口：只打它；OpenAI 兼容的走 chat/completions + Bearer，结论照样认', async () => {
+  const llm = { format: 'openai' as const, baseUrl: 'https://llm.example/v1', model: 'qwen-max', token: 'tok' };
+  const gw = [{ name: 'g', kind: 'gateway' as const, baseUrl: 'https://gw', models: { haiku: 'h' } }];
+  assert.deepEqual(judgeTargets(gw, llm).map((t) => t.model), ['qwen-max']);
+  assert.deepEqual(judgeTargets(gw).map((t) => [t.name, t.model]), [['「g」', 'h']]);
+
+  const orig = globalThis.fetch;
+  const seen: { url: string; headers: any; body: any }[] = [];
+  globalThis.fetch = (async (url: any, init: any) => {
+    seen.push({ url: String(url), headers: init.headers, body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{"decision":"answer","reason":"在问报错"}' } }] }), { status: 200 });
+  }) as any;
+  try {
+    const [t] = judgeTargets([], llm);
+    assert.deepEqual(await callJudge(t.model, '规则', '消息', t.gw), { decision: 'answer', reason: '在问报错' });
+    assert.equal(seen[0].url, 'https://llm.example/v1/chat/completions');
+    assert.equal(seen[0].headers.authorization, 'Bearer tok');
+    assert.equal(seen[0].body.messages[0].role, 'system');
+    assert.equal(seen[0].body.model, 'qwen-max');
   } finally {
     globalThis.fetch = orig;
   }

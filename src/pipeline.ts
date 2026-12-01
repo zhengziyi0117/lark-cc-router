@@ -1,20 +1,20 @@
 import { dirname, join } from 'node:path';
 import { sessionAgent, disconnectCodex, type Steer } from './codex.ts';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import {
   searchMentions, replyCard, updateCard, deleteMessage, threadIdOf, downloadImage, sendText, sendCard, getMessage, fetchMessage, botIdentity, consume, kit, topicMessages,
   type Bot, type Message,
 } from './lark.ts';
 import { healthDiff, healthOf, withPending, type Health } from './health.ts';
-import { callDecisionApi, callJudge, decisionTarget, judgeInput, judgeTargets, DECISION_CN, type Verdict } from './judge.ts';
+import { callDecisionApi, callJudge, decisionTarget, judgeInput, judgeTargets, DECISION_CN, type Criteria, type Verdict } from './judge.ts';
 import { runAgent, readTranscript, CONTINUE, Usage, type AgentEvent, type RunOptions, type RunResult } from './agent.ts';
 import { Pool } from './store.ts';
 import { startJob, pushEvent, finishJob, markPosted, setReason } from './bus.ts';
-import { CardStream, KitStream, buildCard, thinkingCard, type Kit } from './card.ts';
+import { CardBuilder, CardStream, KitStream, buildCard, thinkingCard, type Kit } from './card.ts';
 import type { Db } from './db.ts';
 import {
-  argsFor, claudeSettingsFor, expandProject, isOn, projectFor, promptFor, resolveChat, scopeOf, type Agent, type Api, type Config, type ModeName, type Resolved, type Scope,
+  argsFor, claudeSettingsFor, expandProject, isOn, projectFor, promptFor, resolveChat, scopeOf, type Agent, type Api, type Config, type ModeName, type Resolved, type Schedule, type Scope,
 } from './config.ts';
 
 const ts = () => new Date().toTimeString().slice(0, 8);
@@ -123,7 +123,7 @@ export async function runOnApis(cfg: Scope, chatId: string, o: Omit<RunOptions, 
   if (o.resume && sessionAgent(o.resume) !== template.agent) throw new Error('接着问需要选择原会话的执行器');
   if (template.agent === 'codex') {
     return run({ ...o, claudeArgs: [], codex: {
-      model: template.model, ...(template.codexEffort && { effort: template.codexEffort }),
+      model: template.model, ...(template.codexEffort && { effort: template.codexEffort }), ...(template.codexTier && { tier: template.codexTier }),
       sandbox: template.codexSandbox, resume: o.resume?.slice('codex:'.length), images,
     } });
   }
@@ -217,6 +217,15 @@ export function canResume(db: Db, session: string, agent: Agent, project: string
 }
 const codexProfile = (t: Resolved) => createHash('sha256').update(JSON.stringify([t.model, t.prompt.trim()])).digest('hex');
 /** 恢复旧线程会保留原来的开发者指令。模板改动后，从新线程带入话题上下文。 */
+/**
+ * 接着某个 session 问时用哪套配置。一般就是会话现在绑的模板；但定时任务单独指定了模板跑的那次（runSchedule 记了 tpl:<session>），
+ * 追问也得用它 —— 不然执行器 / 项目对不上，canResume 不让接（「发给自己」的任务尤其：没有会话，只会落到默认模板）。
+ * 那个模板后来删了就算了，照会话现在的走
+ */
+export function sessionScope(cfg: Scope, db: Db, session: string | undefined, chatId: string): Scope {
+  const t = session && db.meta<string>('tpl:' + session);
+  return t && cfg.templates[t] ? { ...cfg, chats: { ...cfg.chats, [chatId]: t } } : cfg;
+}
 export function sameThreadProfile(db: Db, session: string, template: Resolved): boolean {
   if (template.agent !== 'codex') return true;
   const saved = db.meta<string>('profile:' + session);
@@ -422,6 +431,8 @@ export interface Deps {
   threadIdOf: typeof threadIdOf;
   downloadImage: typeof downloadImage;
   sendText: typeof sendText;
+  /** 新发一张卡片（私聊某人 / 发到会话）。定时任务用 */
+  sendCard: (to: string, card: unknown) => Promise<string>;
   getMessage: typeof getMessage;
   /** 「再跑一次」取回原消息（身份显式传，两条路共用） */
   fetchMessage: typeof fetchMessage;
@@ -433,7 +444,7 @@ export interface Deps {
   topic: { list: typeof topicMessages; image: typeof downloadImage };
 }
 const REAL: Deps = {
-  runAgent, replyCard, updateCard, deleteMessage, threadIdOf, downloadImage, sendText, getMessage, fetchMessage, judge: callJudge, kit,
+  runAgent, replyCard, updateCard, deleteMessage, threadIdOf, downloadImage, sendText, sendCard, getMessage, fetchMessage, judge: callJudge, kit,
   topic: { list: topicMessages, image: downloadImage },
 };
 
@@ -449,6 +460,7 @@ const BOT: Deps = {
   threadIdOf: (id) => threadIdOf(id, 'bot'),
   downloadImage: (id, key, out) => downloadImage(id, key, out, 'bot'),
   getMessage: (id) => getMessage(id, 'bot'),
+  sendCard: (to, card) => sendCard(to, card, 'bot'),
 };
 
 /**
@@ -470,41 +482,52 @@ export async function judgeFor(
     followUp,
     content: m.content,
   });
+  return decide(cfg, apis, prompt, input, { judge, decisionJudge });
+}
+
+/**
+ * 判定服务：一道单选题（选项是 Decision 的子集），判消息「要不要回」（judgeFor）、定时任务「结果要不要发」（runSchedule）都走它。
+ * 开了 Google Decisions API 优先走它；挂了打大模型接口（自己填的，或 API 来源里的网关按顺序，见 judgeTargets）。
+ * 一个都打不了 / 全挂了**按 answer 处理**：多跑 / 多发一次的代价，比悄悄吞掉小。fail 是这时理由里怎么说
+ */
+export async function decide(
+  cfg: Pick<Config, 'decisionApi'>, apis: Api[], prompt: string, input: string,
+  j: Pick<Deps, 'judge' | 'decisionJudge'>, criteria?: Criteria, fail = '按要回处理',
+): Promise<Verdict> {
   let err: any;
-  // 开启了 Google Decisions API 时优先走它；挂了再回退到 Anthropic 网关
   const decision = decisionTarget(cfg.decisionApi);
   if (decision) {
     try {
-      return await decisionJudge(prompt, input, decision);
+      return await (j.decisionJudge ?? callDecisionApi)(prompt, input, decision, criteria);
     } catch (e: any) {
       err = e;
       log(`判定打「Google Decisions API」失败: ${e.message}`);
     }
   }
-  // 判定直接调 API：只走网关，一个不行换下一个（见 judgeTargets）。一个都打不了就别白打，直接按要回
-  const targets = judgeTargets(inOrder(apis));
+  // 判定直接调 API：自己填的接口，或 API 来源里的网关一个不行换下一个（见 judgeTargets）。一个都打不了就别白打
+  const targets = judgeTargets(inOrder(apis), cfg.decisionApi?.llm);
   if (!targets.length) {
     if (err) {
-      log(`判定失败，按要回处理: ${err.message}`);
-      return { decision: 'answer', reason: `判定失败，按要回处理（${err.message.slice(0, 80)}）` };
+      log(`判定失败，${fail}: ${err.message}`);
+      return { decision: 'answer', reason: `判定失败，${fail}（${err.message.slice(0, 80)}）` };
     }
     return {
       decision: 'answer',
       reason: cfg.decisionApi?.on
-        ? 'Google Decisions API 还没填 API Key，也没有可用的网关，按要回处理'
-        : '没有能判定的网关（订阅不能直接调 API），按要回处理',
+        ? `Google Decisions API 还没填 API Key，也没有可用的网关，${fail}`
+        : `没有能判定的网关（订阅不能直接调 API），${fail}`,
     };
   }
-  for (const { api: a, model } of targets) {
+  for (const { name, gw, model } of targets) {
     try {
-      return await judge(model, prompt, input, a && { baseUrl: a.baseUrl!, token: a.token });
+      return await j.judge(model, prompt, input, gw, criteria);
     } catch (e: any) {
       err = e;
-      if (a) log(`判定打「${a.name}」失败: ${e.message}`);
+      if (name) log(`判定打${name}失败: ${e.message}`);
     }
   }
-  log(`判定失败，按要回处理: ${err.message}`);
-  return { decision: 'answer', reason: `判定失败，按要回处理（${err.message.slice(0, 80)}）` };
+  log(`判定失败，${fail}: ${err.message}`);
+  return { decision: 'answer', reason: `判定失败，${fail}（${err.message.slice(0, 80)}）` };
 }
 
 const reasonText = (v: Verdict) => `${DECISION_CN[v.decision]}：${v.reason}`;
@@ -553,6 +576,12 @@ export async function investigate(cfg: Scope, pool: Pool, db: Db, m: Message, de
   const isBot = mode === 'bot';
   const q = m.content;
   const who = m.sender.name ?? '?';
+  // 接谁的 session：只看锚点（群里话题 / 引用的卡片），话题优先。话题对不上再看引用 —— 定时任务的卡片是直接发在群里的（不在话题里），
+  // 有人在它底下开话题追问时，话题 id 是新的、库里没有，引用（parent）还是那张卡片。接上之后回复卡片会把这个话题记下来（rememberThread）
+  const anchor = [m.thread_id, m.reply_to].find((a) => a && db.sessionFor(a)) ?? anchorOf(m);
+  const session = anchor ? db.sessionFor(anchor) : undefined;
+  // 接的是定时任务单独指定模板跑的那次：这一问也用那个模板（见 sessionScope）
+  cfg = sessionScope(cfg, db, session, m.chat_id);
   const project = projectFor(cfg, m.chat_id);
 
   // 先认领再排队。水位那套没了，这张表是唯一的去重依据 —— 而且现在每轮都会把
@@ -570,9 +599,6 @@ export async function investigate(cfg: Scope, pool: Pool, db: Db, m: Message, de
     return;
   }
 
-  // 接谁的 session：只看锚点（群里话题 / 引用的卡片）。对不上就是新问题
-  const anchor = anchorOf(m);
-  const session = anchor ? db.sessionFor(anchor) : undefined;
   const template = resolveChat(cfg, m.chat_id);
   const inherited = session && canResume(db, session, template.agent, project) ? session : undefined;
   const resume = inherited && sameThreadProfile(db, inherited, template) ? inherited : undefined;
@@ -606,7 +632,7 @@ export async function investigate(cfg: Scope, pool: Pool, db: Db, m: Message, de
   let settled!: () => void;
   let prev = inherited ? inflight.get(inherited) : undefined;
   const codexConfig = template.agent === 'codex'
-    ? JSON.stringify([project, template.model, template.codexEffort, template.codexSandbox, template.prompt]) : undefined;
+    ? JSON.stringify([project, template.model, template.codexEffort, template.codexTier, template.codexSandbox, template.prompt]) : undefined;
   const entry: InFlight = {
     msgId: m.message_id,
     chatId: m.chat_id,
@@ -849,7 +875,7 @@ async function notAnswering(
  * 话题那步失败不该毁掉这次回复 —— 卡片锚点已经记上了，最多是群里的追问从零重查，
  * 所以只记一行日志。
  */
-async function rememberThread(db: Db, stream: CardStream, threadIdOf: Deps['threadIdOf']): Promise<void> {
+async function rememberThread(db: Db, stream: Pick<CardStream, 'cardId' | 'session'>, threadIdOf: Deps['threadIdOf']): Promise<void> {
   const cardId = stream.cardId;
   const session = stream.session;
   if (!cardId || !session) return;
@@ -943,6 +969,120 @@ export function runTest(
       pool.release();
       settle();
     }
+  })();
+
+  return id;
+}
+
+/** 定时任务跑完「结果要不要发」：answer = 发，skip = 不发。输入里带着任务本身，报告 / 汇总类的任务看得出来该发 */
+export const NOTIFY_CRITERIA: Criteria = {
+  answer: '结果里有需要人看的内容：异常、报错、风险、指标不对、要人跟进的事；或者任务本来就是要一份报告 / 汇总 / 清单',
+  skip: '任务是检查有没有问题，结果是一切正常、没发现需要人关注的',
+};
+export const NOTIFY_PROMPT = '下面是一个定时任务和它跑出来的结果，判断要不要把结果发出来给人看：有问题、或者任务本来就是要人看结果的就发；只是检查一下、结果一切正常的就不发。拿不准就发。';
+
+/** 在跑的定时任务（按名字）。上一次还没跑完（巡检比间隔还久）就跳过这次，别越堆越多 */
+const scheduled = new Set<string>();
+
+/**
+ * 跑一次定时任务：用会话的模板（任务单独指定了就用它）跑它的提示词，卡片发进它所属的会话（没有就发给我自己），
+ * 以谁的身份看 mode：我本人走 REAL、记 history.db；机器人走 BOT、记 bot.db —— 跟两个入口各自的作业一样，
+ * 群里在那张卡片的话题里追问（@我 / @机器人）能接上这个 session。
+ *
+ * 卡片**跑完才发**，一次发最终那张：定时任务是一份报告，不是在回谁的话，没必要先开一张「处理中」再一路刷。
+ * 发之前一律把「任务 + 结果」丢给判定服务（decide）：没问题就不发，只在后台留记录。
+ * 判定打不到 / 跑挂了照发 —— 巡检本身坏了也得有人知道。停机 / 手动终止的不发。
+ * db 由调用方按 mode 给（见 app.ts）。重启后后台还看得到。立刻返回作业 id；上一次还没跑完返回 undefined
+ */
+export function runSchedule(cfg: Config, pool: Pool, db: Db, s: Schedule, deps: Deps = s.mode === 'bot' ? BOT : REAL): string | undefined {
+  if (scheduled.has(s.name)) { log(`定时「${s.name}」上一次还没跑完，这次跳过`); return undefined; }
+  scheduled.add(s.name);
+  const id = `cron-${Date.now().toString(36)}`;
+  const mode: ModeName = s.mode ?? 'user';
+  const chatId = s.chatId ?? '';
+  // 这个入口的配置，只这一次当这个会话绑了任务选的模板（跟试跑指定模板一个做法）
+  const base = scopeOf(cfg, mode);
+  const sc: Scope = { ...base, chats: { ...base.chats, [chatId]: s.template } };
+  const project = projectFor(sc, chatId);
+  const title = `定时 · ${s.name}`;
+  db.claim({ msgId: id, chatId, who: s.name, q: s.prompt });
+  startJob({ id, chatId, who: s.name, q: s.prompt, project, test: true, mode, cron: s.name });
+  log(`定时「${s.name}」${id} @ ${project || '（没配项目）'}`);
+
+  const ac = new AbortController();
+  let settle!: () => void;
+  tests.set(id, { ac, settled: new Promise<void>((r) => { settle = r; }) });
+  const stop = (): Stop => (ac.signal.reason as Stop | undefined)?.note ? ac.signal.reason : STOPPED_WEB;
+  // 事件攒在这儿，跑完拼成卡片一次发出去（跟 web 上「重发到飞书」拼的是同一个 buildCard）
+  const b = new CardBuilder();
+  b.chrono = mode === 'bot';
+
+  void (async () => {
+    let text = '', error: string | undefined, sendError: string | undefined, session: string | undefined;
+    let skipped = false;
+    try {
+      // 模板被删了：resolveChat 会悄悄落到默认模板，巡检拿错的执行器 / 权限跑 —— 不如直接报出来
+      if (!cfg.templates[s.template]) throw new Error(`模板「${s.template}」没了，去这个定时任务的「编辑」里重新选`);
+      if (!project) throw new Error(`模板「${s.template}」没配项目`);
+      if (!existsSync(project)) throw new Error(`项目路径不存在：${project}`);
+      await pool.acquire();
+      try {
+        const usage = new Usage();
+        let ok: boolean, why: string | undefined;
+        ({ text, ok, error: why } = await runOnApis(sc, chatId, {
+          signal: ac.signal, project, prompt: s.prompt, systemPrompt: promptFor(sc, chatId),
+          onEvent: (e) => {
+            checkHealth(sc, db, chatId, project, e, id, deps.sendText);
+            if (e.kind === 'init') {
+              session = e.sessionId;
+              db.setJobSession(id, e.sessionId);
+              db.setMeta('tpl:' + e.sessionId, s.template);   // 追问时用回这个模板（见 sessionScope）
+            }
+            if (usage.add(e)) db.setUsage(id, usage.ctx, usage.out);
+            pushEvent(id, e);
+            b.push(e);
+          },
+        }, deps.runAgent));
+        if (ac.signal.aborted) error = stop().error;
+        else if (!ok) error = why ? `agent 非正常结束：${why}` : 'agent 非正常结束';
+      } finally {
+        pool.release();
+      }
+      if (!error) {
+        const input = `任务：${s.prompt}\n\n跑出来的结果：\n${text.slice(0, 4000)}`;
+        const v = await decide(cfg, resolveChat(sc, chatId).apis, NOTIFY_PROMPT, input, deps, NOTIFY_CRITERIA, '按要发处理');
+        const reason = `${v.decision === 'skip' ? '不用发' : '要发'}：${v.reason}`;
+        db.setReason(id, reason, v.meta);
+        setReason(id, reason, v.meta);
+        skipped = v.decision === 'skip';
+      }
+    } catch (e: any) {
+      log(`定时「${s.name}」失败 ${id}: ${e.message}`);
+      pushEvent(id, { kind: 'done', ok: false, text: '' });
+      error = e.message;
+    }
+    if (!skipped && !ac.signal.aborted) {
+      try {
+        if (!chatId && !cfg.me) throw new Error('飞书还没登录（lark-cli），认不出你是谁');
+        if (!b.text.trim()) b.text = text || (error ? `_${error}_` : '');
+        const cardId = await deps.sendCard(chatId || cfg.me, buildCard({
+          who: title, q: s.prompt, status: error ? 'failed' : 'done',
+          text: b.text, process: b.process, tools: b.tools, session: b.session, chrono: b.chrono, bare: true,
+        }));
+        markPosted(id);
+        // 群里在这张卡片的话题里追问能接上这次 session
+        await rememberThread(db, { cardId, session: b.session }, deps.threadIdOf);
+      } catch (e: any) {
+        log(`定时「${s.name}」卡片失败 ${id}: ${e.message}`);
+        sendError = e.message;
+      }
+    }
+    const status = error || sendError ? 'failed' : skipped ? 'skipped' : 'done';
+    db.settle(id, status, text, error, session, sendError);
+    finishJob(id, { status, answer: text, error: error ?? (sendError && `飞书卡片：${sendError}`), sendError });
+    tests.delete(id);
+    scheduled.delete(s.name);
+    settle();
   })();
 
   return id;

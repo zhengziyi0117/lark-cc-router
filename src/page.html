@@ -59,6 +59,10 @@ button.ghost:hover{background:var(--sunk);color:var(--ink)}
 button.danger:hover{border-color:var(--bad);color:var(--bad)}
 button.icon{background:none;border:none;color:var(--ink-3);padding:4px 7px;font-size:15px;line-height:1}
 button.icon:hover{color:var(--ink)}
+.ico{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+button:has(>.ico){display:inline-flex;align-items:center;justify-content:center;gap:5px}
+button.icob{padding:4px 6px}
+button.icon .ico{width:16px;height:16px}
 input,select,textarea{background:var(--surface);border:1px solid var(--rule);border-radius:var(--rs);
   padding:6px 9px;width:100%;min-width:0}
 textarea{resize:vertical;font-family:var(--mono);font-size:12.5px;line-height:1.6}
@@ -74,7 +78,7 @@ code,.mono{font-family:var(--mono);font-size:.92em}
 /* ---------- 顶栏 ---------- */
 .topbar{flex:none;display:flex;align-items:center;gap:14px;padding:0 18px;height:52px;
   background:var(--bg);border-bottom:1px solid var(--line);position:relative;z-index:2}
-.brand{font:500 17px/1 var(--serif);letter-spacing:-.005em}
+.brand{font:500 17px/1 var(--serif);letter-spacing:-.005em;color:inherit;text-decoration:none}
 .topbar button[aria-pressed=true]{background:var(--sel);border-color:var(--rule)}
 .brand b{color:var(--accent);font-weight:400;margin:0 1px}
 .conn{display:flex;align-items:center;gap:7px;color:var(--ink-2);font-size:12.5px;min-width:0}
@@ -129,6 +133,18 @@ code,.mono{font-family:var(--mono);font-size:.92em}
 .gbadge i{font-style:normal;font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:6px;background:var(--run-w);color:var(--run)}
 .gbadge i.bad{background:var(--bad-w);color:var(--bad)}
 .pulse{width:7px;height:7px;border-radius:50%;background:var(--run);flex:none}
+/* 会话头上的定时任务 */
+.scheds{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line)}
+.schedh{display:flex;align-items:center;gap:6px;color:var(--ink-3);font-size:11.5px;font-weight:600}
+.schedh span{flex:1}
+.schedh button{padding:1px 7px;font-size:11.5px;font-weight:500}
+.sched{display:flex;align-items:center;gap:8px;margin-top:6px}
+.sched .switch{flex:none;gap:0}
+.sched .stxt{flex:1;min-width:0}
+.sched b{display:block;font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sched small{display:block;color:var(--ink-3);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sched button{flex:none;padding:3px 7px;font-size:12px}
+.scheds .warn{display:block;margin:4px 0 0}
 
 /* 中栏 */
 .ghead{padding:14px 16px;border-bottom:1px solid var(--line);background:var(--bg)}
@@ -136,9 +152,10 @@ code,.mono{font-family:var(--mono);font-size:.92em}
 .ghead h2{margin:0;font:500 17px/1.3 var(--serif);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ghead .sub{display:flex;align-items:center;gap:4px;color:var(--ink-3);font-size:12px;margin-top:2px;min-width:0}
 .ghead .sub>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.ghead .sub>.hinfo-bad{flex:none}
-.gsum{margin-top:9px;display:flex;flex-wrap:wrap;gap:5px}
-.jfilter{margin-top:9px;width:fit-content}
+.jrow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:9px}
+.jfilter{width:fit-content}
+.chipbtn.fail{color:var(--bad);border-color:var(--bad)}
+.jline .pill,.jline .tag,.jmeta .pill,.jtrial{cursor:pointer}
 .tag{font-size:11px;padding:1px 8px;border-radius:6px;background:var(--skip-w);color:var(--skip);max-width:100%;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tag.off{background:var(--bad-w);color:var(--bad)}
@@ -170,13 +187,11 @@ code,.mono{font-family:var(--mono);font-size:.92em}
 .dhead h2{margin:0 0 4px;font:500 21px/1.3 var(--serif);letter-spacing:-.005em}
 .dmeta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--ink-3);font-size:12.5px}
 /* 头部的「详情」：项目全路径、网关、模型、会话 ID 这些不常看的收在这里，点开是一张小 kv 表 */
-button.hinfo-btn{font-size:12px;padding:0 5px;color:var(--ink-3);flex:none}
-button.hinfo-btn::after{content:" ▾"}
-button.hinfo-btn[aria-expanded=true]::after{content:" ▴"}
-.kv.hinfo{width:fit-content;max-width:100%;margin-top:8px;padding:8px 11px;background:var(--sunk);border-radius:var(--rs);
-  grid-template-columns:auto 1fr;gap:3px 12px;font-size:12px}
-.kv.hinfo dd{font-size:11.5px}
-.hinfo-bad{color:var(--bad)}
+button.gctl{display:flex;align-items:center;gap:6px;width:100%;margin-top:10px;padding:5px 9px;font-size:12px;color:var(--ink-2);
+  background:var(--sunk);border:0;border-radius:var(--rs);text-align:left}
+button.gctl span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button.gctl .ico{color:var(--ink-3);transition:transform .15s}
+button.gctl[aria-expanded=true] .ico{transform:rotate(180deg)}
 .toolbar{display:flex;align-items:center;gap:8px;margin:8px 0 0;flex-wrap:wrap}
 .toolbar button[aria-pressed=true]{background:var(--sel);color:var(--ink)}
 .tacts{display:flex;align-items:center;gap:8px;margin-left:auto;flex:none}
@@ -313,6 +328,7 @@ pre{margin:6px 0 0;padding:9px 11px;background:var(--sunk);border:1px solid var(
 .jcard-act{display:flex;align-items:center;gap:10px;margin-top:10px;padding-top:9px;border-top:1px solid var(--line)}
 .tag.jwarn{background:var(--bad-w);color:var(--bad);border-color:transparent}
 .tag.jurg{background:var(--run-w);color:var(--run);border-color:transparent}
+.tag.jcron{background:var(--sel);color:var(--accent);border-color:transparent}
 .composer{flex:none;border-top:1px solid var(--line);background:var(--surface);padding:12px 24px 14px}
 .composer textarea{display:block;max-width:50rem;margin:0 auto;font:14px/1.55 var(--sans);resize:none;
   field-sizing:content;min-height:2.8em;max-height:30vh;border-radius:var(--r);padding:9px 12px}
@@ -424,9 +440,17 @@ dialog.ask{border:0;border-radius:14px;padding:18px;width:min(420px,calc(100vw -
 dialog.ask::backdrop{background:rgba(31,30,28,.4)}
 dialog.ask p{margin:0 0 16px;line-height:1.6}
 dialog.ask form>div{display:flex;justify-content:flex-end;gap:8px}
+/* 弹窗（定时任务的编辑框）：原生 <dialog>，Esc / 遮罩它自己管，样子跟试跑那张一样 */
+dialog.sheetdlg{border:0;padding:0;background:transparent;width:min(680px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:visible}
+dialog.sheetdlg::backdrop{background:rgba(31,30,28,.4)}
+dialog.sheetdlg .sheet{max-height:calc(100vh - 32px)}
+dialog.sheetdlg .sbody{overflow:auto;gap:14px}
+dialog.sheetdlg input:not([type=checkbox]),dialog.sheetdlg select{height:34px}
+dialog.sheetdlg .sheet>header h2{flex:none}
+.sched-at{flex:1;min-width:0;color:var(--ink-3);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /*
- * 设置：左边「常规 / Claude Code / @我 / @机器人」+ 模板列表，右边编辑，底下保存条。
+ * 设置：左边「常规 / 入口 / 代码仓库 / 执行器」+ 模板列表，右边编辑，改了就存（没有保存条）。
  * 标签一律在上、控件撑满所在格子 —— 左标签右控件那种排法，标签列一宽控件就被挤得长短不齐。
  */
 /* 设置是整页视图（像 Claude 桌面版的设置）：顶栏留着，下面整块换成 左导航 | 右内容 */
@@ -444,16 +468,18 @@ dialog.ask form>div{display:flex;justify-content:flex-end;gap:8px}
 .navi .nm.dirty::after{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--run);
   margin-left:7px;vertical-align:middle}
 .navi small{color:var(--ink-3);font-size:11px;font-weight:400;max-width:50%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.navadd{border:none;background:none;color:var(--ink-3);text-align:left;padding:7px 10px;font-size:13px;margin-top:4px}
+.navadd{border:none;background:none;color:var(--ink-3);text-align:left;justify-content:flex-start;padding:7px 10px;font-size:13px;margin-top:4px}
 .navadd:hover{color:var(--accent);background:none}
-.setpane{display:flex;flex-direction:column;min-width:0;min-height:0}
-.sethead,.setbody,.setfoot{padding-left:40px;padding-right:max(40px,calc(100% - 40px - 46rem))}
+.setpane{display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}
+.sethead,.setbody{padding-left:40px;padding-right:max(40px,calc(100% - 40px - 46rem))}
 .sethead{flex:none;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-top:26px;padding-bottom:6px;border-bottom:1px solid transparent}
 .sethead.is-scrolled{border-bottom-color:var(--line)}   /* 内容滚到头底下了才出一道线 */
 .sethead h2{margin:0;font:500 26px/1.3 var(--serif)}
 .ptitle{font:500 26px/1.3 var(--serif);border-color:transparent;padding:3px 8px;margin-left:-9px;
   min-width:4em;max-width:18rem;background:none}
-.ptitle:hover{border-color:var(--rule)}
+.ptitle:hover,.ptitle:focus{border-color:var(--rule)}
+.ptitle:focus{background:var(--surface)}
+button.renbtn{margin-left:-8px;color:var(--ink-3)}
 .badge{font-size:11px;font-weight:600;padding:2px 8px;border-radius:6px;background:var(--accent-w);color:var(--accent);flex:none}
 .pmeta{color:var(--ink-3);font-size:12.5px;white-space:nowrap}
 .setbody{flex:1;overflow:auto;padding-top:0;padding-bottom:40px;min-height:0}
@@ -548,10 +574,44 @@ textarea.prose{font-family:var(--sans);font-size:13px;line-height:1.7;padding:9p
 .adv[open]>summary::before{content:"▾"}
 .adv>summary small{color:var(--ink-3);font-weight:400;font-size:12px}
 .advbody{padding:16px 16px 20px;border-top:1px solid var(--line)}
-.setfoot{flex:none;display:flex;align-items:center;gap:10px;padding-top:12px;padding-bottom:12px;border-top:1px solid var(--line)}
-.setfoot .dirty{color:var(--run);font-size:12.5px;font-weight:600}
-.setfoot .note,.setfoot .warn{margin:0;font-size:12.5px}
-.kv{display:grid;grid-template-columns:5rem 1fr;gap:8px 12px;margin:0;font-size:13px}
+/* 改了就存：右下角冒一下「已保存」，没存上的一直挂着 */
+.savetoast{position:absolute;right:24px;bottom:18px;max-width:min(40rem,calc(100% - 48px));padding:7px 12px;border-radius:var(--rs);
+  background:var(--surface);border:1px solid var(--rule);box-shadow:0 4px 16px rgba(31,30,28,.10);font-size:12.5px;color:var(--ink-2)}
+.savetoast.bad{color:var(--bad);border-color:var(--bad)}
+textarea.fold:not(:focus){max-height:6.4em;overflow:hidden;cursor:text;
+  -webkit-mask-image:linear-gradient(#000 50%,transparent);mask-image:linear-gradient(#000 50%,transparent)}
+/* 设置的一行：左边标签、右边控件（底下可以有一行小字）。标签一样宽，各块的控件左边对齐 */
+.row{display:grid;grid-template-columns:7rem minmax(0,1fr);gap:4px 20px;align-items:start;padding:7px 0}
+.row>.lb,.row .v{min-height:34px;display:flex;align-items:center}
+.row>.lb{font-weight:500}
+.row>.ctl{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.row>.ctl>input,.row>.ctl>select,.row>.ctl>.inrow{width:100%}
+.row>.ctl>input.narrow{width:6rem}
+.row>.ctl>textarea,.row>.ctl>.pick{width:100%}
+.advbody>.row:first-child{padding-top:0}
+.advbody>.row+.row{margin-top:0}
+.row .v{font-size:13px;color:var(--ink);gap:8px;flex-wrap:wrap}
+.row .v.mono{font:12.5px var(--mono)}
+.row .v.bad{color:var(--bad)}
+.row .hint{margin:0}
+.row:has(>.ctl>.v:first-child)>.lb,.row>.ctl>.v{min-height:26px}
+.row .switch{min-height:34px}
+.blkh+.row,.blk>.hint+.row{margin-top:8px}
+@media (max-width:720px){.row{grid-template-columns:1fr}.row>.lb{min-height:0}}
+/* 入口：一张表，行是设置项、列是 @我 / @机器人，两边同一行对齐 */
+.emx{display:grid;grid-template-columns:7rem minmax(0,1fr) minmax(0,1fr);column-gap:24px;max-width:46rem;margin-top:18px}
+.emx>*{padding:10px 0;border-top:1px solid var(--line);min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.emx>.eh{border-top:none;padding-top:0}
+.emx>.lb{line-height:34px;font-weight:500}
+.emx .eh h3{margin:0;font:500 19px/1.3 var(--serif)}
+.emx .eh .hint{margin:0}
+.emx select{width:100%}
+.emx .hint{margin:0}
+.emx .off{color:var(--ink-3);min-height:34px;display:flex;align-items:center}
+.emx input.narrow{width:6rem}
+.emx .switch{min-height:34px}
+@media (max-width:720px){.emx{grid-template-columns:5rem 1fr 1fr;column-gap:12px}}
+.kv{display:grid;grid-template-columns:7rem 1fr;gap:8px 20px;margin:0;font-size:13px}
 .kv dt{color:var(--ink-3)}
 .kv dd{margin:0;font-family:var(--mono);font-size:12.5px;word-break:break-all}
 /* 模板顶上「实际会怎么跑」：大多是话，命令行那行才用等宽；打架 / 跑不了的标红 */
@@ -620,7 +680,7 @@ button.link:hover{text-decoration:underline;background:none}
   .setpage{grid-template-columns:1fr;grid-template-rows:auto 1fr}
   .setnav{flex-direction:row;flex-wrap:wrap;border-right:none;border-bottom:1px solid var(--line);padding:8px}
   .setnav h4,.navtitle{display:none}
-  .sethead,.setbody,.setfoot{padding-left:20px;padding-right:20px}
+  .sethead,.setbody{padding-left:20px;padding-right:20px}
   .navi{width:auto}
   .grid2{grid-template-columns:1fr}
 }
@@ -639,11 +699,10 @@ button.link:hover{text-decoration:underline;background:none}
 <body>
 
 <header class="topbar">
-  <span class="brand">lark<b>·</b>cc<b>·</b>router</span>
+  <a class="brand" id="brand" href="/" title="回到全部作业">lark<b>·</b>cc<b>·</b>router</a>
   <span class="conn"><span id="dot" class="dot"></span><span id="stat">连接中…</span></span>
   <span class="spacer"></span>
-  <button id="btn-setup">上手向导</button>
-  <button id="btn-run">试跑</button>
+  <button id="btn-setup" hidden title="有没弄好的：工具、模型、飞书、代码">上手向导</button>
   <button id="btn-cfg">设置</button>
 </header>
 
@@ -661,7 +720,7 @@ button.link:hover{text-decoration:underline;background:none}
 
   <section class="col mid">
     <div class="ghead" id="ghead"></div>
-    <div class="jsearch"><input id="jsearch" type="search" placeholder="搜问过的 / 答过的…"></div>
+    <div class="jsearch"><input id="jsearch" type="search" placeholder="搜问题 / 结论，#定时 只搜标签"></div>
     <div class="scroll"><ul class="jobs" id="jobs"></ul></div>
   </section>
 
@@ -698,12 +757,7 @@ button.link:hover{text-decoration:underline;background:none}
   <div class="setpane">
     <header class="sethead" id="set-head"></header>
     <div class="setbody" id="set-body"></div>
-    <footer class="setfoot">
-      <span id="set-stat" class="note"></span>
-      <span class="spacer"></span>
-      <button id="set-revert">撤销改动</button>
-      <button class="primary" id="set-save">保存</button>
-    </footer>
+    <div class="savetoast" id="set-stat" role="status" aria-live="polite" hidden></div>
   </div>
 </div>
 
@@ -729,6 +783,38 @@ button.link:hover{text-decoration:underline;background:none}
 'use strict';
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+/* 图标：Lucide v0.460.0（ISC License，Copyright (c) Lucide Contributors 2022 / Cole Bemis 2013-2022 as part of Feather (MIT)，https://lucide.dev）。
+ * 只挑了用到的几个内联进来，不多一个依赖 */
+const ICONS = {
+  'settings': '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  'play': '<polygon points="6 3 20 12 6 21 6 3"/>',
+  'pencil': '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
+  'plus': '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  'rotate-ccw': '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  'panel-right': '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>',
+  'square': '<rect width="18" height="18" x="3" y="3" rx="2"/>',
+  'x': '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  'arrow-left': '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+  'trash-2': '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
+  'arrow-up': '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  'arrow-down': '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
+  'send': '<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>',
+  'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+  'compass': '<path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"/><circle cx="12" cy="12" r="10"/>',
+};
+function ico(name) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'ico'); s.setAttribute('aria-hidden', 'true');
+  s.innerHTML = ICONS[name];
+  return s;
+}
+/** 按钮前面加图标。only = 栏窄的地方只留图标，字收进悬停提示和读屏 */
+function withIco(b, name, only) {
+  const label = b.textContent.trim();
+  if (only) { b.textContent = ''; b.setAttribute('aria-label', label); if (!b.title) b.title = label; b.classList.add('icob'); }
+  b.prepend(ico(name));
+  return b;
+}
 /**
  * 二次确认。不用 confirm()：浏览器里点开别处、或者勾了「禁止此页再显示对话框」之后，这一页后面的 confirm()
  * 都不弹、直接当「取消」，按钮看着就像坏了。<dialog> 是页面自己的元素，掐不掉
@@ -759,6 +845,10 @@ try { gHasJobs = localStorage.getItem('lcr.hasJobs') === '1'; } catch (e) {}
 let gKind = 'all';         // 左栏：all | group | p2p
 let jMode = 'all';         // 作业列表：all | user（@我）| bot（@机器人）。左栏的计数也跟着它
 const modeOk = (j) => jMode === 'all' || j.mode === jMode;
+/** 失败 = 中断了，或者结论有了但卡片没发出去 / 没改上。点开看过就不算了（见 seeSel）：没再重跑的一般就是不用管 */
+const isFail = (j) => j.status === 'failed' || (!!j.sendError && j.status !== 'running');
+const newFail = (j) => isFail(j) && !j.seen;
+let onlyFail = false;      // 作业列表只看没看过的失败
 /* 同一个 session 的追问聚成一串：中栏一行、右栏一段对话。还没跑起来（没 session）的自己一串 */
 const keyOf = (j) => j.session || j.id;
 const selKey = () => { const j = sel && jobs.get(sel); return j ? keyOf(j) : null; };
@@ -775,6 +865,11 @@ function argSummary(input) {
   return typeof input === 'string' ? oneLine(input).slice(0, 140) : '';
 }
 const chatOf = (id) => (allChats || []).find((c) => c.chatId === id);
+/** 不是群消息的作业叫什么：定时任务 / 网页追问 / 试跑 */
+const trialName = (j) => j.cron ? '定时 · ' + j.cron : j.reply ? '网页追问' : '试跑';
+/* 定时任务挂在会话上（chatId 空 = 发给自己，放在「全部作业」页） */
+const schedOf = (name) => (cfg?.schedules || []).find((x) => x.name === name);
+const schedsOf = (chatId) => (cfg?.schedules || []).filter((x) => (x.chatId || '') === chatId);
 /* 两个入口。一个会话在某个入口上算开着：入口开着，而且勾了它、或者被「所有私聊 / 所有群」盖住 */
 const MODES = [['user', '@我'], ['bot', '@机器人']];
 const covered = (m, id) => { const k = chatOf(id)?.mode; return k === 'p2p' ? !!m.allP2p : k === 'group' && !!m.allGroups; };
@@ -880,6 +975,8 @@ function groupRow(c, isAll) {
   const when = c.lastAt ? String(c.lastAt).replace(/^\d{4}-/, '') : '';
   const bits = [];
   if (!isAll && c.mode === 'p2p') bits.push('私聊');
+  const ns = isAll ? 0 : schedsOf(c.chatId).length;
+  if (ns) bits.push('定时 ' + ns);
   if (when) bits.push(when);
   else if (n) bits.push(`处理过 ${n} 条`);
   txt.appendChild(el('small', null, isAll ? '所有会话的作业' : bits.join('　')));
@@ -888,7 +985,7 @@ function groupRow(c, isAll) {
   const s = stats(c.chatId);
   const badge = el('span', 'gbadge');
   if (s.running) badge.appendChild(el('span', 'pulse'));
-  if (s.failed) badge.appendChild(el('i', 'bad', String(s.failed)));
+  if (s.failed) { const i = el('i', 'bad', String(s.failed)); i.title = s.failed + ' 条失败还没看（点开看过就不算了）'; badge.appendChild(i); }
   li.appendChild(badge);
 
   li.onclick = () => { grp = c.chatId; sel = null; renderGroups(); renderMid(); renderDetail(); };
@@ -899,12 +996,12 @@ function groupRow(c, isAll) {
 function stats(chatId) {
   let running = 0, failed = 0, total = 0, last = 0;
   for (const j of jobs.values()) {
-    if (j.test || !modeOk(j)) continue;
+    if ((j.test && !j.cron) || !modeOk(j)) continue;   // 定时任务的是真发进这个会话的，算；试跑不算
     if (chatId && j.chatId !== chatId) continue;
     total++;
     last = Math.max(last, j.startedAt);
     if (j.status === 'running') running++;
-    else if (j.status === 'failed') failed++;
+    else if (newFail(j)) failed++;
   }
   return { running, failed, total, last };
 }
@@ -920,34 +1017,59 @@ function renderMid() {
   const row = el('div', 'row2');
   row.appendChild(isAll ? el('span', 'gav big', '全') : avatarNode(c, true));
   const box = el('div'); box.style.minWidth = '0'; box.style.flex = '1';
-  box.appendChild(el('h2', null, isAll ? '全部作业' : c.name));
-  // 名字底下只留一行：私聊还是群、在哪个项目里查。模板在下面的下拉框里，不重复写；其余收进「详情」
+  const h2 = el('h2', null, isAll ? '全部作业' : c.name);
+  if (!isAll) h2.title = c.name + '\n' + c.chatId;   // 会话 ID 改 config.json 时要用，平时用不着露出来
+  box.appendChild(h2);
+  // 名字底下只留一行：私聊还是群、在哪个项目里查
   const sub = el('div', 'sub');
-  let info = null;
   if (isAll) sub.appendChild(el('span', null, MODES.filter(([k]) => cfg?.[k].on).map(([k, n]) => `${n}：${scopeText(cfg[k])}`).join('　') || '两个入口都关着'));
-  else {
-    sub.appendChild(el('span', null, [c.mode === 'p2p' ? '私聊' : '群', r?.project && `在 ${projName(r.project)} 里查`].filter(Boolean).join(' · ')));
-    const [btn, dl] = infoToggle('g', [
-      ['会话 ID', c.chatId], ['项目', r?.project], ['模型', r && (r.model || '默认')],
-      ['权限', r && permLabel(r)], ['回复', r && (r.judge ? '先判定要不要回' : '直接回')], ['API', r && apiText(r)],
-    ]);
-    sub.appendChild(btn); info = dl;
-  }
+  else sub.appendChild(el('span', null, [c.mode === 'p2p' ? '私聊' : '群', r?.project && `在 ${projName(r.project)} 里查`].filter(Boolean).join(' · ')));
   box.appendChild(sub);
   row.appendChild(box);
+  // 试跑放这儿：当成这个会话跑（全部作业页就是不指定会话）
+  const tr = withIco(btn('试跑', () => openRun(null, undefined, grp), 'ghost'), 'play');
+  tr.title = isAll ? '真跑一次 Claude Code，卡片只发给你自己' : '当成「' + c.name + '」里的消息真跑一次，卡片只发给你自己';
+  row.appendChild(tr);
   head.appendChild(row);
-  if (info) head.appendChild(info);
-  if (!isAll) head.appendChild(chatCtl(grp));
+  // 开关、模板、定时任务平时收成一行摘要：这一栏是拿来翻作业的，配置别占掉半屏。
+  // 模型、权限这些是模板的事，点模板旁边的「编辑」看，这里不再摆一份
+  // 全部作业页只有老的「发给自己」（不填会话）的定时任务，有才摆；新建去你自己那个私聊里建，一样是发给自己
+  if (!isAll || schedsOf('').length) {
+    const more = el('div', 'gmore');
+    more.append(...(isAll ? [schedSection('')] : [chatCtl(grp), schedSection(grp)]));
+    const tg = el('button', 'gctl');
+    tg.append(el('span', null, ctlSummary(grp)), ico('chevron-down'));
+    tg.title = ctlSummary(grp) + '（点开改）';
+    const paint = () => { tg.setAttribute('aria-expanded', String(gOpen)); more.hidden = !gOpen; };
+    tg.onclick = () => { gOpen = !gOpen; paint(); };
+    paint();
+    head.append(tg, more);
+  }
 
-  // 按入口筛。机器人没开过、也没有它的作业的时候，这排只是噪音 —— 不显示的时候总数才单独标出来
+  // 按入口筛。这里只有一个入口的作业时这排只是噪音（「@机器人 0」）—— 不显示的时候总数才单独标出来。
+  // 筛选是全局的：别处选了 @机器人、这里又藏起来就没处改回去了，所以选着的时候照样显示
   const here = [...jobs.values()].filter((j) => !grp || j.chatId === grp);
-  const showSeg = cfg?.bot.on || here.some((j) => j.mode === 'bot');
-  if (isAll) {
-    const t = here.filter((j) => j.test).length;
-    const sum = el('div', 'gsum');
-    if (!showSeg) sum.append(tag(`共 ${here.length - t} 条作业`));
-    if (t) sum.append(tag(`试跑 ${t} 条`));   // 0 条的时候这个标签只是在占地方
-    if (sum.childNodes.length) head.appendChild(sum);
+  const showSeg = (here.some((j) => j.mode === 'user') && here.some((j) => j.mode === 'bot')) || jMode !== 'all';
+  const frow = el('div', 'jrow');
+  // 定时 / 试跑：点了等于搜「#定时」「#试跑」，再点取消。0 条的时候只是在占地方
+  const t = here.filter((j) => j.test && !j.cron).length, nc = here.filter((j) => j.cron).length;
+  if (isAll && !showSeg) frow.append(tag(`共 ${here.length - t - nc} 条作业`));
+  for (const [n, k] of [[nc, '定时'], [t, '试跑']]) {
+    if (!n) continue;
+    const on = jq === '#' + k;
+    const b = el('button', 'chipbtn', `${k} ${n}`);
+    b.setAttribute('aria-pressed', String(on));
+    b.title = on ? '再点取消' : `只看${k}的（等于搜「#${k}」）`;
+    b.onclick = () => setJq(on ? '' : k);
+    frow.appendChild(b);
+  }
+  const nFail = here.filter((j) => modeOk(j) && newFail(j)).length;
+  if (nFail || onlyFail) {
+    const fb = el('button', 'chipbtn' + (nFail ? ' fail' : ''), `失败没看 ${nFail}`);
+    fb.setAttribute('aria-pressed', String(onlyFail));
+    fb.title = '只列没看过的失败。点开一条就算看过，换到下一条它就不在这里了；全部失败（含看过的）搜「#失败」';
+    fb.onclick = () => { onlyFail = !onlyFail; renderMid(); };
+    frow.appendChild(fb);
   }
   if (showSeg) {
     const seg = el('div', 'seg jfilter');
@@ -959,8 +1081,9 @@ function renderMid() {
       b.onclick = () => { jMode = k; if (sel && !modeOk(jobs.get(sel) || {})) sel = null; renderGroups(); renderMid(); renderDetail(); };
       seg.appendChild(b);
     }
-    head.appendChild(seg);
+    frow.prepend(seg);
   }
+  if (frow.childNodes.length) head.appendChild(frow);
 
   const ul = $('jobs');
   ul.textContent = '';
@@ -970,13 +1093,16 @@ function renderMid() {
   const hit = (j) => (j.q + ' ' + j.who + ' ' + chatName(j.chatId) + ' ' + (j.answer || '') + ' ' + (j.reason || '')).toLowerCase().includes(jq);
   const list = [...byKey.values()]
     .map((g) => g.sort((a, b) => a.startedAt - b.startedAt))
-    .filter((g) => !jq || g.some(hit))
+    // 「#定时」只搜标签（点列表上的标签就是这么填的）；不带 # 问题、结论、标签一起搜
+    .filter((g) => !jq || (jq.startsWith('#') ? tagWords(g).toLowerCase().includes(jq.slice(1).trim()) : g.some(hit) || tagWords(g).toLowerCase().includes(jq)))
+    // 正看着的那串失败留着：刚点开就算看过，不能在手底下消失
+    .filter((g) => !onlyFail || g.some(newFail) || (g.some(isFail) && g.some((x) => x.id === sel)))
     .sort((a, b) => b.at(-1).startedAt - a.at(-1).startedAt);
   if (!list.length) {
     const li = el('li', 'jempty');
     li.append(
-      el('div', 'je-t', jq ? '没有对得上的' : here.length ? '这个入口下没有作业' : (grp ? '这个会话还没人 @你' : '还没人 @你')),
-      el('div', 'je-s', jq ? '问题、提问的人、会话名、结论都会搜' : here.length ? '换个筛选看看' : '有人 @你 或 @机器人，就会出现在这里'),
+      el('div', 'je-t', jq ? '没有对得上的' : onlyFail ? '失败的都看过了' : here.length ? '这个入口下没有作业' : (grp ? '这个会话还没人 @你' : '还没人 @你')),
+      el('div', 'je-s', jq ? '问题、提问的人、会话名、结论、标签都会搜；「#定时」「#失败」「#任务名」只搜标签' : onlyFail ? '要翻看过的，搜「#失败」' : here.length ? '换个筛选看看' : '有人 @你 或 @机器人，就会出现在这里'),
     );
     ul.appendChild(li);
     return;
@@ -986,6 +1112,7 @@ function renderMid() {
     const li = el('li', g.some((x) => x.id === sel) ? 'sel' : '');
     const line = el('div', 'jline');
     line.append(el('span', 'pill ' + j.status, st(j)));
+    if (first.cron) line.append(tag('定时', 'jcron'));
     if (g.length > 1) line.append(tag(`${g.length} 问`));
     if (j.judgeMeta?.injection >= 0.5) line.append(tag('疑似注入', 'jwarn'));
     else if (j.judgeMeta?.urgency && ['高', '线上故障'].includes(j.judgeMeta.urgency.level)) line.append(tag('紧急·' + j.judgeMeta.urgency.level, 'jurg'));
@@ -997,7 +1124,7 @@ function renderMid() {
     if (ans) li.append(el('div', 'jans', oneLine(ans.replace(/[#*`>|]/g, '')).slice(0, 160)));
     else if (j.status === 'skipped' && j.reason) li.append(el('div', 'jans', j.reason));
     const meta = el('div', 'jmeta');
-    if (j.test && !g.some((x) => !x.test)) meta.append(el('span', null, j.reply ? '网页追问' : '试跑'));
+    if (j.test && !g.some((x) => !x.test)) meta.append(el('span', 'jtrial', trialName(j)));
     else {
       const src = g.find((x) => !x.test) || j;
       if (src.mode === 'bot') meta.append(el('span', 'pill', '@机器人'));
@@ -1024,21 +1151,36 @@ function renderMid() {
 
 const tag = (text, cls) => el('span', 'tag' + (cls ? ' ' + cls : ''), text);
 
+/** 列表上这一串挂的标签拼成一句，给搜索用：搜「定时」「失败」「@机器人」「没发出」、定时任务名都能筛 */
+function tagWords(g) {
+  const j = g.at(-1), src = g.find((x) => !x.test);
+  return [st(j), isFail(j) && '失败', g[0].cron && '定时', j.test && trialName(j), src && (src.mode === 'bot' ? '@机器人' : '@我'),
+    g.length > 1 && `${g.length} 问`, j.judgeMeta?.injection >= 0.5 && '疑似注入', j.judgeMeta?.urgency?.level && '紧急·' + j.judgeMeta.urgency.level,
+    threadChip(j).textContent].filter(Boolean).join(' ');
+}
+/** 按某个标签筛：「#标签」填进搜索框（框里自带清空）。空 = 清掉 */
+function setJq(tagText) { $('jsearch').value = tagText ? '#' + tagText : ''; jq = $('jsearch').value.toLowerCase(); renderMid(); }
+// 列表里的标签点了就按它筛，不选中那一条。捕获阶段拦：li 自己的 onclick 在冒泡阶段
+$('jobs').addEventListener('click', (e) => {
+  const t = e.target.closest('.jline .pill, .jline .tag, .jmeta .pill, .jtrial');
+  if (!t) return;
+  e.stopPropagation();
+  setJq(t.textContent);
+}, true);
+
 /** 这个会话的 CC 打哪些 API 来源（按顺序，出问题换下一个）。一个都没配就跟 claude 自己的配置走 */
 const apiText = (r) => r.agent === 'codex' ? '本机 Codex App Server' : r.apis?.length ? r.apis.join(' → ') : (cfg?.ownClaude || '跟 claude 自己的配置走');
 
-/** 头部的「详情」按钮 + 它展开的 kv 表（空值的行不出）。开合状态存在 infoOpen 里，SSE 推一次重画一次也不会自己合上 */
-const infoOpen = { g: false };
-function infoToggle(k, pairs) {
-  pairs = pairs.filter(([, v]) => v);
-  const b = el('button', 'ghost hinfo-btn', '详情');
-  b.title = pairs.map(([t, v]) => `${t}：${v}`).join('\n');
-  const dl = el('dl', 'kv hinfo');
-  for (const [t, v] of pairs) dl.append(el('dt', null, t), el('dd', null, v));
-  const paint = () => { b.setAttribute('aria-expanded', String(infoOpen[k])); dl.hidden = !infoOpen[k]; };
-  b.onclick = () => { infoOpen[k] = !infoOpen[k]; paint(); };
-  paint();
-  return [b, dl];
+/** 中栏头部那行摘要展开没有。放外面：SSE 推一次重画一次也不会自己合上 */
+let gOpen = false;
+/** 收起时那一行：这个会话上开着的入口各用哪个模板，再加定时任务几个（栏窄，关着的不写）。全部作业页只有「发给自己」的定时任务 */
+function ctlSummary(chatId) {
+  const n = schedsOf(chatId).length;
+  if (!chatId) return '定时任务 · 发给自己' + (n ? ` ${n} 个` : '：没有');
+  const bits = MODES.filter(([k]) => cfg?.[k].on && (chatId in cfg[k].chats || covered(cfg[k], chatId)))
+    .map(([k, name]) => `${name} ${cfg[k].resolved?.[chatId]?.template || cfg[k].defaultTemplate}`);
+  if (n) bits.push(`定时 ${n}`);
+  return bits.join(' · ') || '没开自动回';
 }
 
 /** 飞书那边到底有没有那张卡片 —— 闲聊是一条都不发的，得让人看出来 */
@@ -1048,7 +1190,9 @@ function threadChip(j) {
     p.title = j.sendError;
     return p;
   }
-  if (j.test) return j.posted ? el('span', 'pill done', '已发给自己')
+  if (j.cron && j.status === 'skipped') return el('span', 'pill', '没发出 · 判断不用发');
+  if (j.cron && j.status === 'running') return el('span', 'pill', '跑完再发');
+  if (j.test) return j.posted ? el('span', 'pill done', j.cron && j.chatId ? '已发到群' : '已发给自己')
     : el('span', 'pill' + (j.status === 'running' ? '' : ' failed'), j.status === 'running' ? '卡片发送中' : '卡片没发出');
   if (j.posted) return el('span', 'pill done', '已发出');
   if (j.status === 'running') return el('span', 'pill running', '还没发出 · 在看要不要回');
@@ -1057,6 +1201,14 @@ function threadChip(j) {
 }
 
 /* ---------- 右列：详情 ---------- */
+/** 右栏摆着的这串里没看过的失败记成看过（页面在后台不算，切回来再记）。计数跟着减 */
+function seeSel(g) {
+  if (document.hidden) return;
+  const fresh = g.filter(newFail);
+  for (const x of fresh) { x.seen = true; post('/api/seen', { id: x.id }).catch(() => {}); }
+  if (fresh.length) { renderGroups(); renderMid(); }
+}
+document.addEventListener('visibilitychange', () => { const j = sel && jobs.get(sel); if (j) seeSel(groupOf(keyOf(j))); });
 let shownKey = null;   // 右栏现在摆的是哪一串：换了一串滚到底（最新那一问），同一串重画保住滚动位置
 function renderDetail() {
   const j0 = sel && jobs.get(sel);
@@ -1067,6 +1219,7 @@ function renderDetail() {
   const same = shownKey === (j ? keyOf(j) : null), y = box.scrollTop;
   shownKey = j ? keyOf(j) : null;
   box.textContent = '';
+  seeSel(g);
   renderComposer(g);
   if (!j) {
     $('side').hidden = true;
@@ -1082,13 +1235,14 @@ function renderDetail() {
   const dm = !j.test && isP2P(j.chatId);
   const whom = isBot ? '@机器人' : '@你';
   const src = g.find((x) => !x.test);
-  h.appendChild(el('h2', null, !src ? (j.reply ? '网页追问' : '手动试跑') : dm ? `${src.who} 在私聊里 ${whom}` : `${src.who} 在「${chatName(src.chatId)}」${whom}`));
+  h.appendChild(el('h2', null, !src ? (g[0].cron ? '定时任务「' + g[0].cron + '」' : j.reply ? '网页追问' : '手动试跑') : dm ? `${src.who} 在私聊里 ${whom}` : `${src.who} 在「${chatName(src.chatId)}」${whom}`));
   // 标题底下一行：什么时候 · 私聊还是群 · 几问 · 飞书那边发没发，右边是按钮。别的都在侧栏
   const tb = el('div', 'toolbar');
   const meta = el('div', 'dmeta');
   meta.append(el('span', null, fullTime(g[0].startedAt)), el('span', null, '·'),
-    el('span', null, j.test ? (j.chatId ? chatName(j.chatId) : '没指定会话') : dm ? '私聊' : '群'));
+    el('span', null, j.test ? (j.chatId ? chatName(j.chatId) : j.cron ? '发给自己' : '没指定会话') : dm ? '私聊' : '群'));
   if (g.length > 1) meta.append(el('span', null, '·'), el('span', null, `${g.length} 问`));
+  if (g[0].cron) meta.append(el('span', null, '·'), tag('定时 · ' + g[0].cron, 'jcron'));
   meta.append(threadChip(j));
   const acts = el('div', 'tacts');
   tb.append(meta, acts);
@@ -1098,7 +1252,7 @@ function renderDetail() {
   const turns = chatTurns(g, t && t !== 'loading' ? t.turns : []);
   const live = g.find((x) => x.status === 'running');
   if (live) {
-    const stop = el('button', 'danger', '终止');
+    const stop = withIco(el('button', 'danger', '终止'), 'square');
     stop.title = '杀掉这次 CC，群里的卡片收成「已手动停止」';
     stop.onclick = async () => {
       if (!(await ask('终止这次排查？', '终止'))) return;
@@ -1133,13 +1287,10 @@ function renderDetail() {
       const d = await post('/api/rerun', { id: j.id, mode: j.mode });
       if (d.error) { alert(d.error); again.disabled = false; }
     };
-    const tr = el('button', 'ghost', '试跑');
-    tr.title = '改一改问题 / 项目再跑，卡片只发给你自己';
-    tr.onclick = () => openRun(j);
-    acts.appendChild(tr);
   }
+  withIco(again, resendable || manualReply ? 'send' : 'rotate-ccw');
   acts.appendChild(again);
-  const side = el('button', 'ghost', '侧栏');
+  const side = withIco(el('button', 'ghost', '侧栏'), 'panel-right', true);
   side.setAttribute('aria-pressed', String(sideOpen));
   side.title = '这一串的概要、运行环境、用量、飞书卡片';
   side.onclick = () => { sideOpen = !sideOpen; try { localStorage.setItem('lcr.side', sideOpen ? '1' : '0'); } catch (e) {} renderDetail(); };
@@ -1214,9 +1365,6 @@ function emptyState() {
     if (cfg.bot.on) p.append(`@机器人 管着${scopeText(cfg.bot)}：有人 @它 或私聊它，马上跑，机器人回流式卡片。`); else off('bot', '@机器人');
   }
   d.appendChild(p);
-  const b = el('button', 'primary', '手动试跑一次');
-  b.onclick = () => openRun();
-  d.appendChild(b);
   return d;
 }
 
@@ -1334,7 +1482,7 @@ function turnNode({ job, prompt, t, events }, i) {
   n.id = 'turn-' + i;
   const u = el('div', 'umsg');
   const head = el('div', 'uhead');
-  head.append(el('b', null, !job ? '网页上问的' : job.test ? (job.reply ? '网页追问' : '试跑') : job.who), el('span', null, fullTime(job?.startedAt || t)));
+  head.append(el('b', null, !job ? '网页上问的' : job.test ? trialName(job) : job.who), el('span', null, fullTime(job?.startedAt || t)));
   if (job?.mode === 'bot' && !job.test) head.append(el('span', 'pill', '@机器人'));
   if (job && (!job.posted || job.sendError || job.reply)) head.append(threadChip(job));
   const q = job ? job.q : askOf(prompt);
@@ -1549,14 +1697,13 @@ function renderSide(g, turns, session, t, same) {
     for (const [k, v] of pairs) if (v) { const dd = el('dd'); dd.append(v); dl.append(el('dt', null, k), dd); }
     box.appendChild(dl);
   };
-  const asker = (x) => x.test ? (x.reply ? '网页追问' : '试跑') : x.who;
+  const asker = (x) => x.test ? trialName(x) : x.who;
 
   const ended = g.filter((x) => x.endedAt);
+  // 会话、开始时间在标题和标题下那行里已经有了，这里不重复
   kv(sec('概要'), [
-    ['会话', src ? (isP2P(src.chatId) ? '私聊 · ' : '') + chatName(src.chatId) : j.chatId ? chatName(j.chatId) : '试跑（没指定会话）'],
-    ['入口', src ? (src.mode === 'bot' ? '@机器人（机器人回）' : '@我（以你的身份回）') : '网页'],
+    ['入口', src ? (src.mode === 'bot' ? '@机器人（机器人回）' : '@我（以你的身份回）') : j.cron ? '定时任务（' + (j.mode === 'bot' ? '机器人发' : '以你的身份发') + '）' : '网页'],
     ['提问', [...new Set(g.map(asker))].join('、')],
-    ['开始', fullTime(g[0].startedAt)],
     ['最近', g.length > 1 && fullTime(j.startedAt)],
     ['总耗时', ended.length && dur(ended.reduce((n, x) => n + x.endedAt - x.startedAt, 0))],
   ]);
@@ -1720,7 +1867,7 @@ es.onmessage = (e) => {
     cfg = m.config;
     if (cfg.usesClaude && !wasClaude) loadCC();
     paintCfgDot();
-    if (pendingReload && draft) { pendingReload = false; const k = keepStat; openSettings(pane); keepStat = k; renderFoot(); }
+    if (ownPush) { ownPush--; if (draft) renderNav(); }   // 自己刚存的那份：草稿已经就地对齐（见 rebase），重建会打断正在打的字
     // 设置开着、没有没保存的改动：别处改了配置（比如向导拉完工作区自动指过去）就跟着刷新，不然下次保存会把它盖回去
     else if (draft && !changes().length) {
       const y = $('set-body').scrollTop; openSettings(pane); $('set-body').scrollTop = y;
@@ -1740,7 +1887,7 @@ es.onmessage = (e) => {
     if (inSel(j)) renderDetail();
   } else if (m.type === 'setup') {
     // 向导的检查项（装工具、测网关、扫码……）结束了：设置里的红点和每页顶上那条跟着刷新
-    if (m.done && draft) loadSetup();
+    if (m.done) loadSetup();
     if (m.section !== 'plugin') return;
     // 插件 / MCP 的进度（向导和设置共用这一路）：页头显示最新一条，结束了重拉状态
     ccSay(m.done ? (m.ok ? '✓ ' : '✗ ') + m.msg : m.msg, m.done && !m.ok);
@@ -1793,7 +1940,8 @@ async function loadChats() {
   if (!allChats) {
     try { const d = await fetch('/api/chats').then((r) => r.json()); allChats = d.chats ?? []; chatsErr = d.error || ''; }
     catch (e) { allChats = []; }
-    renderGroups(); renderMid(); renderDetail();   // 详情头要靠会话列表认出私聊 / 群名
+    // 顶栏的「几个群 + 几个私聊」、详情头的私聊 / 群名都要靠会话列表认，之前画的那遍全当成了群
+    renderStatus(); renderGroups(); renderMid(); renderDetail();
   }
   // 具体时间要一个个会话查，慢，所以先出名字，时间回来再补
   try {
@@ -1814,25 +1962,26 @@ loadProjects();
 
 /* ---------- 设置 ---------- */
 /*
- * 整页视图：左边「常规 / Claude Code / @我 / @机器人」+ 模板，右边编辑一个，底下一个保存条。改动先攒在 draft 里，保存才落盘
- * （Claude Code 页例外：点了就做，见 paneCC）。
+ * 整页视图：左边「常规 / 入口 / 代码仓库 / 执行器」+ 模板，右边编辑一个。改动记在 draft 里，改了就存（见 saveNow）：
+ * 开关、下拉、输入框失焦马上存，打字停一会儿存。Claude Code 页的插件 / MCP 本来就是点了就做（见 paneCC）。
  * 开着哪页记在 #settings / #settings/<模板名>，刷新还在（只 replaceState，不往历史里塞）。
  * 会话开不开、用哪个模板不在这儿 —— 在会话头上直接切，立刻生效（见 chatCtl）。
  */
 // 不是模板的几页，键不会跟模板名撞；值是地址栏里的写法（#settings/~cc）
-const GENERAL = '\u0000general', USER = '\u0000user', BOT = '\u0000bot', CC = '\u0000cc', LARK = '\u0000lark', REPO = '\u0000repo';
-const CODEX = '\u0000codex';
+const GENERAL = '\u0000general', ENTRY = '\u0000entry', CC = '\u0000cc', REPO = '\u0000repo';
+const CODEX = '\u0000codex', JUDGE = '\u0000judge';
+/** 飞书并进了「常规」，@我 / @机器人 并成一页「入口」：老的键（页面里的「去 @我 页」链接之类）都落到新页 */
+const LARK = GENERAL, USER = ENTRY, BOT = ENTRY;
 /** API 来源并进了 Claude Code 页（只有 Claude 用它）。页面里「去 API」的链接都落到那儿 */
 const API = CC;
-const SENT = { [GENERAL]: '', [USER]: '~user', [BOT]: '~bot', [CC]: '~cc', [CODEX]: '~codex', [LARK]: '~lark', [REPO]: '~repo' };
+const SENT = { [GENERAL]: '', [ENTRY]: '~entry', [JUDGE]: '~judge', [CC]: '~cc', [CODEX]: '~codex', [REPO]: '~repo' };
 /** 以前的地址：刷新 / 收藏夹里留着的还能落到对的页 */
-const OLD_SENT = { '~api': CC, '~env': GENERAL };
+const OLD_SENT = { '~api': CC, '~env': GENERAL, '~lark': GENERAL, '~user': ENTRY, '~bot': ENTRY };
 /**
- * 嵌向导页的几页：向导那一段原样嵌进来（只要那一段、一直展开），点了立刻生效，跟底下的「保存」无关 ——
- * 都是 lark-cli / git 那边的状态，不在 config.json 里
+ * 嵌向导页的几页：向导那一段原样嵌进来（只要那一段、一直展开），点了立刻生效 ——
+ * 都是 lark-cli / git 那边的状态，不在 config.json 里。飞书那段在「常规」里点开弹窗嵌（见 larkBlock）
  */
 const FRAMES = {
-  [LARK]: ['飞书', '/setup?embed&only=lark'],
   [REPO]: ['代码仓库', '/setup?embed&only=workspace'],
 };
 /**
@@ -1866,14 +2015,17 @@ let pane = GENERAL;        // 右边在编哪个：GENERAL 或模板名
 let renamed = {};          // 新名 → 原名。模板改名后还能对得上原来那份，"改了几处"才不会数成两处
 let judgeStash = {};       // 关掉判定时先把提示词收着，再打开还在
 let advOpen = false;       // 「高级」展开着没有（重画时保持）
-let pendingReload = false; // 刚保存：等服务端推回新配置后重建 draft（token 只剩 hasToken）
-let keepStat = '';         // 保存后的提示，重建 draft 后接着显示
+let saveT = null;          // 打字停一会儿再存
+let saving = null;         // 正在路上的那次保存
+let ownPush = 0;           // 自己存完服务端会推一份配置回来：草稿已经就地对齐了，别拿它重建（会打断正在打的字）
+let saveErr = '';          // 上一次没存上的原因；改好了下次自动再存
 
 /** 服务端配置 → 可编辑的副本 */
 const modeDraft = (m) => ({ on: m.on, defaultTemplate: m.defaultTemplate, chats: { ...m.chats }, allP2p: m.allP2p, allGroups: m.allGroups });
 const editable = () => ({
   user: modeDraft(cfg.user), bot: modeDraft(cfg.bot),
   pollMs: cfg.pollMs, maxJobs: cfg.maxJobs,
+  proxy: { mode: cfg.proxy?.mode || 'env', url: cfg.proxy?.url || '', noProxy: cfg.proxy?.noProxy || '' },
   templates: JSON.parse(JSON.stringify(cfg.templates)),
   // from：存着的名字。令牌页面上拿不到，改了名服务端靠它找回来；token 没这个键 = 不改，'' = 清掉
   apis: cfg.apis.map((a) => ({ ...a, models: { ...a.models }, from: a.name })),
@@ -1882,6 +2034,8 @@ const editable = () => ({
     baseUrl: cfg.decisionApi?.baseUrl || '',
     model: cfg.decisionApi?.model || '',
     hasKey: !!cfg.decisionApi?.hasKey,
+    // 令牌跟 apiKey 一个规矩：token 没这个键 = 不改，'' = 清掉
+    llm: { format: cfg.decisionApi?.llm?.format || '', baseUrl: cfg.decisionApi?.llm?.baseUrl || '', model: cfg.decisionApi?.llm?.model || '', hasToken: !!cfg.decisionApi?.llm?.hasToken },
   },
 });
 
@@ -1889,7 +2043,7 @@ function openSettings(at) {
   const first = !draft;
   draft = editable();
   saved = JSON.parse(JSON.stringify(draft));
-  renamed = {}; judgeStash = {};
+  renamed = {}; judgeStash = {}; llmCustom = null;
   if (at !== undefined) pane = at;
   if (!isSent(pane) && !draft.templates[pane]) pane = draft.user.defaultTemplate;
   if (pane === CC && first) { loadCC(true); loadApiHealth(); loadSync(); }   // 配置推送也会走到这里重建 draft，别每次都让服务端重扫
@@ -1901,11 +2055,15 @@ function openSettings(at) {
   if (first) { loadProjects().then(() => { if (draft && !isSent(pane)) rerenderPane(); }); $('set-body').scrollTop = 0; }
   renderSettings();
 }
-/** 有没保存的改动就先问一句。返回 false = 用户选了留下 */
-const okToLeave = async () => !draft || !changes().length || ask('有改动还没保存，丢掉？', '丢掉');
+/** 走之前把没存的存掉；存不上（比如网关地址填了一半）再问一句。返回 false = 用户选了留下 */
+async function okToLeave() {
+  if (!draft) return true;
+  await saveNow();
+  return !changes().length || ask('有改动没存上（' + (saveErr || '还在存') + '），丢掉？', '丢掉');
+}
 async function closeSettings() {
   if (!(await okToLeave())) return;
-  $('settings').hidden = true; $('stage').hidden = false; draft = null; keepStat = '';
+  $('settings').hidden = true; $('stage').hidden = false; draft = null; $('set-stat').hidden = true;
   $('btn-cfg').setAttribute('aria-pressed', 'false');
   history.replaceState(null, '', location.pathname + location.search);
 }
@@ -1927,7 +2085,8 @@ function hashPane() {
 function changes() {
   if (!draft) return [];
   const out = new Set();
-  if (draft.maxJobs !== saved.maxJobs || JSON.stringify(draft.decisionApi) !== JSON.stringify(saved.decisionApi)) out.add(GENERAL);
+  if (draft.maxJobs !== saved.maxJobs || JSON.stringify(draft.proxy) !== JSON.stringify(saved.proxy)) out.add(GENERAL);
+  if (JSON.stringify(draft.decisionApi) !== JSON.stringify(saved.decisionApi)) out.add(JUDGE);
   if (JSON.stringify(draft.apis) !== JSON.stringify(saved.apis)) out.add(CC);
   for (const k of ['user', 'bot']) {
     const d = draft[k], s = saved[k];
@@ -1944,22 +2103,71 @@ function changes() {
   return [...out];
 }
 
-function renderSettings() { renderNav(); renderPane(); renderFoot(); syncHash(); }
-/** 任何一处改动都调它：只刷左栏的小圆点和底下的保存条，不重画正在打字的那块 */
-function touch() { keepStat = ''; renderNav(); renderFoot(); if (draft?.templates[pane]) queueExplain(); }
+function renderSettings() { renderNav(); renderPane(); syncHash(); }
+/** 任何一处改动都调它：刷左栏、排一次保存，不重画正在打字的那块 */
+function touch() { renderNav(); if (draft?.templates[pane]) queueExplain(); queueSave(); }
 
-function renderFoot() {
-  const n = changes().length;
-  const st = $('set-stat');
-  if (keepStat && !n) { st.textContent = keepStat; st.className = keepStat.startsWith('⚠') ? 'warn' : 'note'; }
-  else { st.textContent = n ? n + ' 处改动还没保存（' + SAVE_KEY + ' 保存）' : '改了会在这里提示，点「保存」才生效'; st.className = n ? 'dirty' : 'note'; }
-  $('set-save').disabled = !n;
-  $('set-revert').disabled = !n;
-  // 嵌向导的页点了就生效，用不着保存条；别的页还有没保存的改动就留着，不然找不到地方存
-  $('set-save').closest('footer').style.display = (FRAMES[pane] || pane === CODEX) && !n ? 'none' : '';
+/* ---------- 改了就存 ---------- */
+function queueSave(ms = 800) { clearTimeout(saveT); saveT = setTimeout(saveNow, ms); }
+/** 现在就存（失焦、⌘S、离开设置都走这里）。上一次还在路上就等它回来再看还剩什么 */
+async function saveNow() {
+  clearTimeout(saveT); saveT = null;
+  while (saving) await saving;
+  if (!draft || !changes().length) return;
+  saving = saveOnce();
+  await saving;
+  saving = null;
 }
+async function saveOnce() {
+  const sent = JSON.parse(JSON.stringify(draft)), sentRenamed = { ...renamed };
+  paintSave('保存中…');
+  const { hasKey, ...decisionApi } = sent.decisionApi || {};
+  // 模板改了名：定时任务不在草稿里（它在左栏改、立刻生效），跟着改名一起存
+  const newName = (t) => Object.keys(sentRenamed).find((n) => sentRenamed[n] === t) || t;
+  const schedules = Object.keys(sentRenamed).length ? { schedules: (cfg.schedules || []).map((x) => ({ ...x, template: newName(x.template) })) } : {};
+  ownPush++;
+  const d = await post('/api/config', { ...sent, apis: sent.apis.map(({ hasToken, ...a }) => a), decisionApi, ...schedules }).catch((e) => ({ error: e.message }));
+  if (!d.ok) { ownPush--; saveErr = d.error || '没存上'; paintSave('⚠ 没存上：' + saveErr + '（改好了会自动再存）', true); return; }
+  saveErr = '';
+  paintSave(d.warnings?.length ? '⚠ 存上了，但' + d.warnings.join('；') : '✓ 已保存，下一条 @ 就用新配置', !!d.warnings?.length);
+  if (!draft) return;
+  rebase(sent, sentRenamed);
+  renderNav();
+  if (changes().length) queueSave();   // 在路上那会儿又改了的，接着存
+}
+/**
+ * 存上了：发出去的那份就是服务端现在的样子，当成新的「已保存」。令牌只留「有没有」，来源 / 模板的旧名换成新名，
+ * 下次存服务端才找得回令牌。草稿里在路上又改的照留
+ */
+function rebase(sent, sentRenamed) {
+  sent.apis.forEach((s, i) => {
+    const a = s.from !== undefined ? draft.apis.find((x) => x.from === s.from) : draft.apis[i];
+    const tok = s.token;
+    for (const x of a ? [s, a] : [s]) {
+      if (tok !== undefined && x.token === tok) { x.hasToken = tok !== ''; delete x.token; }
+      x.from = s.name;
+    }
+  });
+  const k = sent.decisionApi?.apiKey;
+  if (k !== undefined) for (const x of [sent.decisionApi, draft.decisionApi]) if (x.apiKey === k) { x.hasKey = k !== ''; delete x.apiKey; }
+  const tk = sent.decisionApi?.llm?.token;
+  if (tk !== undefined) for (const x of [sent.decisionApi.llm, draft.decisionApi.llm]) if (x.token === tk) { x.hasToken = tk !== ''; delete x.token; }
+  for (const [n, o] of Object.entries(sentRenamed)) {
+    for (const r of Object.keys(renamed)) if (renamed[r] === o) { if (r === n) delete renamed[r]; else renamed[r] = n; }
+  }
+  saved = sent;
+}
+let toastT = null;
+function paintSave(text, bad) {
+  const s = $('set-stat');
+  s.textContent = text; s.className = 'savetoast' + (bad ? ' bad' : ''); s.hidden = false;
+  clearTimeout(toastT);
+  if (!bad && !text.endsWith('…')) toastT = setTimeout(() => { s.hidden = true; }, 2500);
+}
+// 开关、下拉、输入框失焦：不等，马上存（各控件自己的 onchange 先改好 draft，冒泡到这儿再存）
+$('settings').addEventListener('change', () => { if (draft) saveNow(); });
 
-const SAVE_KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘S' : 'Ctrl+S';
+
 const usersOf = (name, k = 'user') => Object.entries(draft[k].chats).filter(([, t]) => (draft.templates[t] ? t : draft[k].defaultTemplate) === name).map(([id]) => id);
 /** 两个入口加起来几个会话在用（同一个会话两边都开只算一个） */
 const useCount = (name) => new Set([...usersOf(name), ...usersOf(name, 'bot')]).size;
@@ -1968,11 +2176,12 @@ function renderNav() {
   const nav = $('set-nav');
   nav.textContent = '';
   const dirty = new Set(changes());
-  const back = el('button', 'navback', '← 返回');
+  const back = withIco(el('button', 'navback', '返回'), 'arrow-left');
   back.title = '回到主界面（Esc）'; back.onclick = closeSettings;
   nav.append(back, el('div', 'navtitle', '设置'));
-  nav.appendChild(navItem(GENERAL, '常规', '', dirty.has(GENERAL)));
-  nav.appendChild(navItem(LARK, '飞书', '应用 · 登录', false));
+  nav.appendChild(navItem(GENERAL, '常规', '飞书 · 代理 · 同时跑', dirty.has(GENERAL)));
+  nav.appendChild(navItem(ENTRY, '入口', [draft.user.on ? '@我' : '', draft.bot.on ? '@机器人' : ''].filter(Boolean).join(' · ') || '都关着', dirty.has(ENTRY)));
+  nav.appendChild(navItem(JUDGE, '判定', draft.decisionApi.on ? 'Google' : draft.decisionApi.llm.baseUrl ? '自己填的接口' : 'API 来源', dirty.has(JUDGE)));
   nav.appendChild(navItem(REPO, '代码仓库', '工作区 · git', false));
   // 执行器：两边同一个结构（装没装、账号 / 连接、插件 / MCP）。没有模板在用的灰掉，它的问题也不标
   nav.appendChild(el('h4', null, '执行器'));
@@ -1984,9 +2193,6 @@ function renderNav() {
   const cxItem = navItem(CODEX, 'Codex', uses('codex') ? '连接 · MCP' : '没有模板在用', false);
   cxItem.classList.toggle('dim', !uses('codex'));
   nav.appendChild(cxItem);
-  nav.appendChild(el('h4', null, '入口'));
-  nav.appendChild(navItem(USER, '@我', draft.user.on ? '' : '关', dirty.has(USER)));
-  nav.appendChild(navItem(BOT, '@机器人', draft.bot.on ? '' : '关', dirty.has(BOT)));
   nav.appendChild(el('h4', null, '模板'));
   for (const name of Object.keys(draft.templates)) {
     const n = useCount(name);
@@ -1994,12 +2200,12 @@ function renderNav() {
       .filter(Boolean).join(' · ');
     nav.appendChild(navItem(name, name, sub, dirty.has(name)));
   }
-  const add = el('button', 'navadd', '+ 新建模板');
+  const add = withIco(el('button', 'navadd', '新建模板'), 'plus');
   add.onclick = () => {
     let n = '新模板', i = 2;
     while (draft.templates[n]) n = '新模板' + i++;
     draft.templates[n] = { permissionMode: 'plan' };   // 新模板先只读，确认好了再放开
-    pane = n; renderSettings();
+    pane = n; renderSettings(); queueSave(0);
   };
   nav.appendChild(add);
 }
@@ -2029,10 +2235,10 @@ function renderPane() {
   head.textContent = ''; body.textContent = '';
   body.classList.toggle('is-frame', !!FRAMES[pane]);
   if (!isSent(pane) && !draft.templates[pane]) pane = GENERAL;
-  if ([CC, CODEX, ...Object.keys(FRAMES)].includes(pane)) body.appendChild(strip(pane));
+  if ([GENERAL, CC, CODEX, ...Object.keys(FRAMES)].includes(pane)) body.appendChild(strip(pane));
   if (pane === GENERAL) paneGeneral(head, body);
-  else if (pane === USER) paneEntry(head, body, 'user');
-  else if (pane === BOT) paneEntry(head, body, 'bot');
+  else if (pane === ENTRY) paneEntries(head, body);
+  else if (pane === JUDGE) paneJudge(head, body);
   else if (pane === CC) paneCC(head, body);
   else if (pane === CODEX) paneCodex(head, body);
   else if (FRAMES[pane]) paneFrame(head, body, ...FRAMES[pane]);
@@ -2057,6 +2263,42 @@ function fi(label, control, hintText) {
   if (hintText != null) w.appendChild(typeof hintText === 'string' ? el('p', 'hint', hintText) : hintText);
   return w;
 }
+/** 一行：左边标签、右边控件（字符串 = 一段值），底下可选一行小字。见 .row */
+function row(label, control, hintText) {
+  const cs = [].concat(control);
+  const single = cs.length === 1 && /^(INPUT|SELECT|TEXTAREA)$/.test(cs[0].tagName);
+  const r = el(single ? 'label' : 'div', 'row');
+  r.appendChild(el('span', 'lb', label));
+  const c = el('div', 'ctl');
+  for (const x of cs) c.appendChild(typeof x === 'string' ? el('span', 'v', x) : x);
+  if (hintText) c.appendChild(typeof hintText === 'string' ? el('p', 'hint', hintText) : hintText);
+  r.appendChild(c);
+  return r;
+}
+/** 几个选项选一个（seg2）。opts = [[值, 字]]，点了调 onpick(值) */
+function segOf(label, opts, cur, onpick) {
+  const g = el('div', 'seg2'); g.setAttribute('role', 'group'); g.setAttribute('aria-label', label);
+  for (const [v, text] of opts) {
+    const b = el('button', null, text); b.type = 'button';
+    b.setAttribute('aria-pressed', String(cur === v));
+    b.onclick = () => { if (cur !== v) onpick(v); };
+    g.appendChild(b);
+  }
+  return g;
+}
+/** 存着的密钥：已保存就占位写「已保存，留空不改」，旁边「清掉」。o[key] 没这个键 = 不改，'' = 清掉，has = 存没存 */
+function secretIn(o, key, has, placeholder) {
+  const i = el('input'); i.type = 'password'; i.autocomplete = 'off'; i.value = o[key] || '';
+  const clr = btn('清掉', () => { o[key] = ''; i.value = ''; ph(); touch(); }, 'ghost');
+  const ph = () => {
+    i.placeholder = o[key] === '' ? '保存后清掉' : o[has] ? '已保存，留空不改' : placeholder;
+    clr.hidden = !o[has] || o[key] === '';
+  };
+  i.oninput = () => { if (i.value) o[key] = i.value; else delete o[key]; ph(); touch(); };
+  ph();
+  const r = el('div', 'inrow'); r.append(i, clr);
+  return r;
+}
 function sw(checked, text, onchange) {
   const l = el('label', 'switch');
   const i = el('input'); i.type = 'checkbox'; i.checked = !!checked;
@@ -2079,83 +2321,116 @@ function ensureModelList() {
 const setOr = (o, k, v) => { if (v === '' || v === undefined || v === null || (Array.isArray(v) && !v.length)) delete o[k]; else o[k] = v; };
 
 function paneFrame(head, body, title, src) {
-  head.append(el('h2', null, title), el('span', 'pmeta', '改了立刻生效'));
+  head.append(el('h2', null, title));
   const f = el('iframe', 'envframe'); f.src = src; f.title = title; f.dataset.pane = pane;
   body.appendChild(f);
 }
 
 function paneGeneral(head, body) {
   head.appendChild(el('h2', null, '常规'));
+  body.appendChild(larkBlock());
+  body.appendChild(proxyBlock());
 
-  const b1 = blk('同时跑', '@我 和 @机器人 共用：同时最多几个 Claude Code 在跑，多出来的排队。保存即生效。');
-  const g1 = el('div', 'grid2');
-  g1.append(fi('最多同时跑几个', numIn(draft.maxJobs, 1, 10, (v) => { draft.maxJobs = v; })));
-  b1.appendChild(g1);
-  body.appendChild(b1);
-
-  const d = draft.decisionApi;
-  const b2 = blk('判定 · Google Decisions API（可选）',
-    '开启后，模板的「先判定要不要回」优先走 Google Gemini Decisions API（原生四选一分类，0 输出 token，不依赖 Anthropic 网关，纯订阅 / Codex 也能用）。没开或调用失败时回退到原来的网关。');
-  b2.querySelector('.blkh').appendChild(sw(d.on, '', (on) => { d.on = on; touch(); rerenderPane(); }));
-  if (d.on) {
-    const key = el('input'); key.type = 'password'; key.autocomplete = 'off'; key.value = d.apiKey || '';
-    const clr = btn('清掉', () => { d.apiKey = ''; key.value = ''; ph(); touch(); }, 'ghost');
-    const ph = () => {
-      key.placeholder = d.apiKey === '' ? '保存后清掉' : d.hasKey ? '已保存，留空不改' : 'AIza…（不填也会读环境变量 GEMINI_API_KEY）';
-      clr.hidden = !d.hasKey || d.apiKey === '';
-    };
-    key.oninput = () => { if (key.value) d.apiKey = key.value; else delete d.apiKey; ph(); touch(); };
-    ph();
-    const kr = el('div', 'inrow'); kr.append(key, clr);
-    b2.appendChild(fi('API Key', kr, '在 Google AI Studio 申请。注意：免费层输入可能被 Google 用于改进模型，涉密工作群建议用付费层或改走内网网关。'));
-
-    const url = el('input'); url.value = d.baseUrl || ''; url.placeholder = cfg.decisionApiDefaults?.baseUrl || 'https://generativelanguage.googleapis.com'; url.spellcheck = false;
-    url.oninput = () => { d.baseUrl = url.value.trim(); touch(); };
-    const mod = el('input'); mod.value = d.model || ''; mod.placeholder = cfg.decisionApiDefaults?.model || 'gemini-decision-1'; mod.spellcheck = false;
-    mod.oninput = () => { d.model = mod.value.trim(); touch(); };
-    const g2 = el('div', 'grid2');
-    g2.append(fi('接口地址（可选，反代/中转用）', url), fi('模型（可选）', mod));
-    b2.appendChild(g2);
-
-    const res = el('p', 'hint', '');
-    const test = btn('测一下', async () => {
-      test.disabled = true; res.className = 'hint'; res.textContent = '打一次最小判定…';
-      const { hasKey, ...payload } = d;
-      const r0 = await post('/api/setup/decision-api/test', payload).catch((e) => ({ error: e.message }));
-      const r = r0.result;
-      res.className = 'hint' + (r?.ok ? '' : ' bad');
-      res.textContent = r ? (r.ok ? '✓ ' : '✗ ') + r.detail + (r.ms ? '（' + r.ms + 'ms）' : '') : '✗ ' + (r0.error || '测不了');
-      test.disabled = false;
-    });
-    const ta = el('div', 'inrow'); ta.style.marginTop = '10px'; ta.append(test, res);
-    b2.appendChild(ta);
-  } else {
-    b2.appendChild(el('p', 'hint', '关着：判定沿用 API 来源里网关的 haiku 档模型。'));
-  }
-  body.appendChild(b2);
-
-  const b3 = blk('服务', '端口在 config.json 里，改完要重启进程。');
-  b3.querySelector('.hint').append('「我」在 ', goLink('飞书', LARK), ' 里换，API 来源在 ', goLink('Claude Code', CC), ' 里改（没开 Google Decisions API 时判定用来源 haiku 那档）。');
-  const dl = el('dl', 'kv');
-  const apis = cfg.apis.length ? cfg.apis.map((a) => a.name).join(' → ') + '（按顺序，出问题换下一个）' : cfg.ownClaude;
-  const judgeDesc = cfg.decisionApi?.on
-    ? (cfg.decisionApi.hasKey ? 'Google Decisions API（' + (cfg.decisionApi.model || cfg.decisionApiDefaults?.model || 'gemini-decision-1') + '）' : 'Google Decisions API（已开，未填 Key）')
-    : '随 API 来源（haiku 档）';
-  for (const [k, v] of [['监听', '127.0.0.1:' + cfg.port + '（只回环）'], ['我', cfg.me], ['API 来源', apis], ['判定', judgeDesc]]) dl.append(el('dt', null, k), el('dd', null, v));
-  b3.appendChild(dl);
-  body.appendChild(b3);
+  const b = blk('其他');
+  const n = numIn(draft.maxJobs, 1, 10, (v) => { draft.maxJobs = v; }); n.classList.add('narrow');
+  b.appendChild(row('同时跑', n, '@我 和 @机器人 共用，多的排队'));
+  b.appendChild(row('监听', el('span', 'v mono', '127.0.0.1:' + cfg.port), '端口在 config.json 里，改完重启'));
+  body.appendChild(b);
 }
 
 /**
- * @我 / @机器人 各一页：开关 → 回哪些会话 → 默认模板（→ @我 还有轮询）。
- * 两个入口流程不一样（谁的身份、怎么收消息），排查是同一套 CC、同一个模板库
+ * 「常规」顶上的飞书：应用、登录各一行（跟向导同一份状态），改就弹窗嵌向导的飞书那段。
+ * 不直接嵌在页里：这页一重画 iframe 就重载，扫码扫到一半、app secret 填到一半都会丢
  */
-const ENTRY = {
-  user: { title: '@我', what: '搜到 @我 的消息，以我本人回',
-    how: '每隔一会儿全局搜一次「@我」。搜索索引有一两分钟延迟。私聊里也要 @你 才算 —— 不然你跟人聊天的每句话都会被它接过去。' },
-  bot: { title: '@机器人', what: '有人 @机器人，以机器人回',
-    how: '长连接收消息，秒级开跑，卡片流式打字。群里 @它、或者私聊它（不用 @）。追问：群里在话题里再 @它，私聊引用它的卡片。' },
-};
+function larkBlock() {
+  const b = blk('飞书');
+  const rows = el('div'); rows.id = 'lark-rows';
+  paintLark(rows);
+  const open = btn('换应用 / 重新扫码', () => {
+    const d = el('dialog', 'sheetdlg'), sheet = el('div', 'sheet');
+    const hd = el('header');
+    hd.append(el('h2', null, '飞书'), el('span', 'spacer'), withIco(btn('关闭', () => d.close(), 'icon'), 'x', true));
+    const f = el('iframe', 'envframe'); f.src = '/setup?embed&only=lark'; f.title = '飞书';
+    f.style.height = 'min(560px, calc(100vh - 140px))';
+    sheet.append(hd, f); d.append(sheet);
+    d.addEventListener('close', () => { d.remove(); loadSetup(); });
+    document.body.append(d); d.showModal();
+  });
+  b.querySelector('.blkh').append(el('span', 'spacer'), open);
+  b.appendChild(rows);
+  return b;
+}
+/**
+ * 代理：四选一。「现在」按页面上选的这份当场算（环境变量、系统代理各是什么服务端给，见 editorConfig 的 proxyInfo）。
+ * 地址和例外打字时不存，失焦才存 —— 半截地址一存，之后起的 claude 就连不上了
+ */
+const PROXY_MODES = [['env', '环境变量'], ['system', '系统代理'], ['manual', '手填'], ['off', '不走代理']];
+const maskUrl = (u) => u.replace(/\/\/([^:@/]+):[^@/]+@/, '//$1:***@');
+function proxyEff(p) {
+  const I = cfg.proxyInfo || { env: {}, system: {} };
+  if (p.mode === 'off') return { text: '直连' };
+  const f = p.mode === 'manual' ? (p.url ? { url: p.url, noProxy: p.noProxy } : { note: '地址还空着' })
+    : p.mode === 'system' ? (I.system.url ? { url: I.system.url, noProxy: [I.system.noProxy, p.noProxy].filter(Boolean).join(',') } : I.system)
+    : I.env;
+  if (!f.url) return { text: '直连（' + (f.note || '没有代理') + '）', bad: p.mode !== 'env' };
+  const no = [...new Set([...(f.noProxy || '').split(','), '127.0.0.1', 'localhost', '::1'].map((s) => s.trim()).filter(Boolean))];
+  return { url: maskUrl(f.url), no: no.join(', ') };
+}
+function proxyBlock() {
+  const p = draft.proxy;
+  const b = blk('代理', '飞书、Claude Code、git、判定都走它；Codex 用 Codex App 自己的设置。');
+  b.appendChild(row('方式', segOf('代理', PROXY_MODES, p.mode, (v) => { p.mode = v; touch(); rerenderPane(); })));
+  const input = (k, ph) => {
+    const i = el('input'); i.value = p[k] || ''; i.placeholder = ph; i.spellcheck = false; i.autocomplete = 'off';
+    i.oninput = () => { p[k] = i.value.trim(); paint(); };   // 失焦时设置页统一存（见 saveNow 的 change 监听）
+    return i;
+  };
+  if (p.mode === 'manual') {
+    b.appendChild(row('地址', input('url', 'http://host:port'), '要账号就写 http://用户:密码@host:port'));
+    b.appendChild(row('不走代理', input('noProxy', 'localhost,.example.com,10.0.0.0/8'), '逗号隔开；.example.com 含子域名'));
+  } else if (p.mode === 'system') {
+    b.appendChild(row('另外直连', input('noProxy', '.example.com'), '叠在系统的例外上，内网域名写这儿'));
+  }
+  const txt = el('span'), no = el('p', 'hint');
+  const paint = () => {
+    const e = proxyEff(p);
+    txt.textContent = ''; txt.style.color = e.bad ? 'var(--bad)' : '';
+    if (e.url) txt.append(el('code', null, e.url)); else txt.textContent = e.text;
+    no.textContent = e.no ? '直连：' + e.no : '';
+  };
+  paint();
+  const res = el('div', 'hint');
+  const test = btn('测一下', async () => {
+    test.disabled = true; res.className = 'hint'; res.textContent = '打一圈…';
+    await saveNow();
+    const d = await post('/api/proxy/test', {}).catch((e) => ({ error: e.message }));
+    test.disabled = false;
+    if (d.error) { res.className = 'hint bad'; res.textContent = '✗ ' + d.error; return; }
+    res.textContent = '';
+    for (const r of d.results) {
+      const line = el('div', null, (r.ok ? '✓ ' : '✗ ') + r.name + ' · ' + r.ms + 'ms' + (r.ok ? '' : ' · ' + r.detail));
+      line.title = r.url + '\n' + r.detail; if (!r.ok) line.style.color = 'var(--bad)';
+      res.appendChild(line);
+    }
+  });
+  test.style.marginLeft = 'auto';
+  const line = el('span', 'v'); line.style.width = '100%'; line.append(txt, test);
+  b.appendChild(row('现在', [line, no, res]));
+  return b;
+}
+function paintLark(rows = $('lark-rows')) {
+  if (!rows) return;
+  rows.textContent = '';
+  const cs = (setupSt?.sections || []).find((s) => s.id === 'lark')?.checks || [];
+  if (!cs.length) { rows.appendChild(el('p', 'hint', setupSt ? '没查到飞书的状态' : '检查中…')); return; }
+  for (const c of cs) {
+    const v = el('span', 'v');
+    if (c.state !== 'ok') v.appendChild(el('span', 'ccst ' + c.state, STRIP_STATE[c.state] || c.state));
+    v.append(c.detail || '');
+    rows.appendChild(row({ 飞书应用: '应用', 登录飞书: '账号' }[c.label] || c.label, v));
+  }
+}
+
 /** 一个入口够得着的、不是只读的模板 → 谁能触发它。@我 的私聊默认只有对方和我，不算 */
 function entryRisks(k, m) {
   const out = new Map();
@@ -2172,66 +2447,140 @@ function entryRisks(k, m) {
   return [...out].map(([tn, who]) => [tn, who.join('、')]);
 }
 
-function paneEntry(head, body, k) {
-  const m = draft[k], E = ENTRY[k];
-  head.appendChild(el('h2', null, E.title));
-  if (k === 'bot' && cfg.bot.name) head.appendChild(el('span', 'pmeta', cfg.bot.name));
-  const who = el('span', 'pmeta'); who.appendChild(goLink(k === 'user' ? '换飞书账号 / 重新扫码' : '换飞书应用', LARK));
-  head.appendChild(who);
+/**
+ * 入口：一张表，列是 @我 / @机器人，行是开关 → 私聊 → 群 → 默认模板 → 收消息，两边同一行对齐。
+ * 两个入口流程不一样（谁的身份、怎么收消息），排查是同一套执行器、同一个模板库
+ */
+const ENTRIES = [['user', '@我'], ['bot', '@机器人']];
+function paneEntries(head, body) {
+  head.appendChild(el('h2', null, '入口'));
+  const g = el('div', 'emx');
+  g.appendChild(el('div', 'eh'));
+  for (const [k, title] of ENTRIES) {
+    const h = el('div', 'eh'), sub = el('p', 'hint');
+    sub.append(k === 'user' ? '以你本人回 · ' : '以机器人' + (cfg.bot.name ? '「' + cfg.bot.name + '」' : '') + '回 · ', goLink(k === 'user' ? '换账号' : '换应用', LARK));
+    h.append(el('h3', null, title), sub);
+    g.appendChild(h);
+  }
+  // 一行：关着的入口那格只放一道杠
+  const line = (label, f, always) => {
+    g.appendChild(el('div', 'lb', label));
+    for (const [k] of ENTRIES) {
+      const c = el('div');
+      if (!always && !draft[k].on) c.appendChild(el('span', 'off', '—'));
+      else for (const x of [].concat(f(k, draft[k])).filter(Boolean)) c.appendChild(typeof x === 'string' ? el('p', 'hint', x) : x);
+      g.appendChild(c);
+    }
+  };
+  const flip = (m, f, on, off) => sw(m[f], m[f] ? on : off, (v) => { m[f] = v; touch(); rerenderPane(); });
+  line('开启', (k, m) => flip(m, 'on', '开着', '关着'), true);
+  line('私聊', (k, m) => flip(m, 'allP2p', '全部私聊', '只回开了的'));
+  line('群', (k, m) => [flip(m, 'allGroups', '全部群', '只回开了的'),
+    m.allGroups && k === 'user' && el('p', 'hint bad', '你在的每个群有人 @你 都会跑')]);
+  line('默认模板', (k, m) => {
+    const s = el('select'); s.setAttribute('aria-label', (k === 'user' ? '@我' : '@机器人') + ' 默认模板');
+    for (const name of Object.keys(draft.templates)) s.appendChild(new Option(name, name));
+    s.value = m.defaultTemplate;
+    s.onchange = () => { m.defaultTemplate = s.value; touch(); rerenderPane(); };
+    const tip = el('p', 'hint'); tip.append(permLabel(draft.templates[m.defaultTemplate]) + ' · ', goLink('编辑', m.defaultTemplate));
+    return [s, tip];
+  });
+  line('收消息', (k) => {
+    if (k === 'bot') return el('span', 'off', '长连接，实时');
+    const n = numIn(Math.round(draft.pollMs / 1000), 3, 3600, (v) => { draft.pollMs = v * 1000; }); n.classList.add('narrow');
+    n.setAttribute('aria-label', '轮询间隔（秒）');
+    const r = el('div', 'inrow'); r.append('每', n, '秒搜一次');
+    return [r, '搜索本身慢一两分钟，低于 60 秒意义不大'];
+  });
+  body.appendChild(g);
 
-  const b0 = blk(E.what, E.how);
-  b0.querySelector('.blkh').appendChild(sw(m.on, '', (v) => { m.on = v; touch(); rerenderPane(); }));
-  body.appendChild(b0);
-  if (!m.on) { b0.appendChild(el('p', 'hint', '关着：' + (k === 'user' ? '不搜也不回。' : '收到也不回。'))); return; }
-
-  // 整类放开：开了这一类就不看逐个开关（逐个选的模板照样算）；关着就只回会话头上开了的
-  const n = Object.keys(m.chats).length;
-  const b1 = blk('回哪些会话', '没整类放开的，只回在主界面会话头上逐个打开的' + (n ? '（现在开了 ' + n + ' 个）。' : '（现在一个都没开）。'));
-  const g = el('div', 'grid2');
-  g.append(
-    fi('私聊', sw(m.allP2p, '所有私聊都回', (v) => { m.allP2p = v; touch(); rerenderPane(); }), m.allP2p ? '不用逐个开。' : '只回开了的私聊。'),
-    fi('群', sw(m.allGroups, '所有群都回', (v) => { m.allGroups = v; touch(); rerenderPane(); }),
-      m.allGroups ? (k === 'bot' ? '它被拉进哪个群就回哪个群。' : '⚠ 你在的每个群里有人 @你 都会跑。') : '只回开了的群。'),
-  );
-  b1.appendChild(g);
-  body.appendChild(b1);
-
-  const b2 = blk('默认模板', '会话头上没单独选模板的都用它：项目、权限、提示词都在模板里。');
-  const bs = el('select'); bs.setAttribute('aria-label', E.title + ' 默认模板');
-  for (const name of Object.keys(draft.templates)) { const o = el('option'); o.value = name; o.textContent = name; bs.appendChild(o); }
-  bs.value = m.defaultTemplate;
-  bs.onchange = () => { m.defaultTemplate = bs.value; touch(); renderNav(); rerenderPane(); };
-  const t = draft.templates[m.defaultTemplate];
-  const tip = el('p', 'hint');
-  tip.append('权限：' + permLabel(t) + '。 ', goLink('编辑这个模板', m.defaultTemplate));
-  const g2 = el('div', 'grid2'); g2.append(fi('模板', bs, tip));
-  b2.appendChild(g2);
-  // 这个入口够得着的模板里不是只读的：别人发的消息能让它动手。默认模板管整类放开的那些会话，单独选的管各自的会话
-  const risky = entryRisks(k, m);
+  const n = (k) => Object.keys(draft[k].chats).length;
+  body.appendChild(el('p', 'hint', '「只回开了的」= 只回在主界面会话头上单独打开的（@我 ' + n('user') + ' 个，@机器人 ' + n('bot') + ' 个）。'));
+  // 够得着的模板里不是只读的：别人发的消息能让它动手。默认模板管整类放开的那些会话，单独选的管各自的会话
+  const risky = ENTRIES.flatMap(([k, title]) => draft[k].on ? entryRisks(k, draft[k]).map((r) => [title, ...r]) : []);
   if (risky.length) {
-    const w = el('div', 'hint bad');
-    w.append('这些会话里别人发的消息能让它动手（模板不是只读）：');
-    const ul = el('ul'); for (const [tn, who] of risky) { const li = el('li'); li.append(goLink('「' + tn + '」', tn), '（' + permLabel(draft.templates[tn]) + '）：' + who); ul.appendChild(li); }
+    const w = el('div', 'hint bad'); w.style.marginTop = '14px';
+    w.append('这些会话里别人的消息能让它动手（模板不是只读）：');
+    const ul = el('ul');
+    for (const [title, tn, who] of risky) { const li = el('li'); li.append(title + ' · ', goLink('「' + tn + '」', tn), '（' + permLabel(draft.templates[tn]) + '）：' + who); ul.appendChild(li); }
     w.appendChild(ul);
-    b2.appendChild(w);
+    body.appendChild(w);
   }
-  body.appendChild(b2);
+}
 
-  if (k === 'user') {
-    const b3 = blk('轮询', '一轮 = 一次全局搜「@我」。搜索索引本身有一两分钟延迟，间隔低于 60 秒意义不大。保存即生效。');
-    const g3 = el('div', 'grid2');
-    g3.append(fi('间隔（秒）', numIn(Math.round(draft.pollMs / 1000), 3, 3600, (v) => { draft.pollMs = v * 1000; })));
-    b3.appendChild(g3);
-    body.appendChild(b3);
+/**
+ * 判定：模板开了「先判定要不要回」时，每条先在这儿判一下。两种判法：
+ *   大模型接口 —— 让模型直接说结论，没概率。API 来源里的网关（haiku 那档），或自己填一个（Anthropic / OpenAI 兼容）
+ *   Google Decisions API —— 四选一带每个选项的概率；挂了回退到大模型接口
+ */
+let llmCustom = null;   // 大模型接口选的「自己填」；null = 看地址填没填
+let llmUrlStash = '';   // 切回「API 来源」时把自己填的地址收着，再切回来还在
+function paneJudge(head, body) {
+  head.appendChild(el('h2', null, '判定'));
+  const d = draft.decisionApi, l = d.llm;
+  const text = (v, ph, on) => { const i = el('input'); i.value = v || ''; i.placeholder = ph; i.spellcheck = false; i.oninput = () => { on(i.value.trim()); touch(); }; return i; };
+
+  const b0 = blk('用什么判', '模板开了「先判定要不要回」才用得上：每条消息先在这儿判一下，要回才交给执行器。');
+  b0.appendChild(row('判法', segOf('判法', [[false, '大模型接口'], [true, 'Google Decisions API']], d.on, (v) => { d.on = v; touch(); rerenderPane(); }),
+    d.on ? '四选一，带每个选项的概率；挂了回退到大模型接口' : '模型直接给结论，没有概率'));
+  if (d.on) {
+    b0.append(
+      row('API Key', secretIn(d, 'apiKey', 'hasKey', 'AIza…（不填读环境变量 GEMINI_API_KEY）'), '在 Google AI Studio 申请；免费层的输入可能被拿去训练'),
+      row('地址', text(d.baseUrl, cfg.decisionApiDefaults?.baseUrl || '', (v) => { d.baseUrl = v; })),
+      row('模型', text(d.model, cfg.decisionApiDefaults?.model || '', (v) => { d.model = v; })),
+      judgeTester(d),
+    );
   }
+  body.appendChild(b0);
+
+  const custom = llmCustom ?? !!l.baseUrl;
+  const b1 = blk(d.on ? '大模型接口 · 回退用' : '大模型接口');
+  b1.appendChild(row('接口', segOf('大模型接口', [[false, 'API 来源'], [true, '自己填']], custom, (v) => {
+    llmCustom = v;
+    if (v) l.baseUrl = l.baseUrl || llmUrlStash; else { llmUrlStash = l.baseUrl; l.baseUrl = ''; }
+    touch(); rerenderPane();
+  })));
+  if (!custom) {
+    const gws = draft.apis.filter((a) => a.kind === 'gateway');
+    const h = el('p', 'hint');
+    if (gws.length) h.append('haiku 那档，按顺序换。在 ', goLink('Claude Code', CC), ' 页改');
+    else h.append('订阅登录的判不了：每条都按要回处理。在 ', goLink('Claude Code', CC), ' 页加网关，或者自己填');
+    b1.appendChild(row('现在', el('span', 'v', gws.length ? gws.map((a) => '「' + a.name + '」' + (a.models?.haiku || 'claude-haiku-4-5')).join(' → ') : '跟 claude 自己的配置走'), h));
+  } else {
+    const openai = l.format === 'openai';
+    b1.append(
+      row('格式', segOf('接口格式', [['', 'Anthropic'], ['openai', 'OpenAI 兼容']], l.format || '', (v) => { l.format = v; touch(); rerenderPane(); })),
+      row('地址', text(l.baseUrl, openai ? 'https://api.openai.com/v1' : 'https://api.anthropic.com', (v) => { l.baseUrl = v; }), openai ? '请求 地址/chat/completions' : '请求 地址/v1/messages'),
+      row('令牌', secretIn(l, 'token', 'hasToken', openai ? 'sk-…' : 'sk-ant-…')),
+      row('模型', text(l.model, openai ? 'gpt-4o-mini' : 'claude-haiku-4-5', (v) => { l.model = v; })),
+    );
+  }
+  b1.appendChild(judgeTester({ ...d, on: false }));
+  body.appendChild(b1);
+}
+/** 「测一下」那行：on = 测 Google，不然拿一句示例话让大模型接口真判一次（页面上没存的也算） */
+function judgeTester(payload) {
+  const res = el('p', 'hint');
+  const test = btn('测一下', async () => {
+    test.disabled = true; res.className = 'hint'; res.textContent = payload.on ? '打一次最小判定…' : '拿一句示例话判一下…';
+    const r0 = await post('/api/setup/decision-api/test', payload).catch((e) => ({ error: e.message }));
+    const r = r0.result;
+    res.className = 'hint' + (r?.ok ? '' : ' bad');
+    res.textContent = r ? (r.ok ? '✓ ' : '✗ ') + r.detail + (r.ms ? '（' + r.ms + 'ms）' : '') : '✗ ' + (r0.error || '测不了');
+    test.disabled = false;
+  });
+  return row('', [test, res]);
 }
 
 /* ---------- 设置里的向导状态：导航红点 + 每页顶上没弄好的检查项 ---------- */
 let setupSt = null;   // GET /api/setup/status，跟上手向导同一份
 async function loadSetup() {
   try { setupSt = await fetch('/api/setup/status').then((r) => r.json()); } catch (e) { return; }
-  if (draft) { renderNav(); paintStrip(); }
+  // 向导只在有东西要动手（缺了 / 报错）时挂在顶栏；都好了它跟设置里飞书、代码仓库那几页是同一套，留着只是占地方
+  $('btn-setup').hidden = !setupSt.todo;
+  if (draft) { renderNav(); paintStrip(); paintLark(); }
 }
+loadSetup();
 const paneChecks = (key) => (setupSt?.sections || []).flatMap((s) => s.checks.filter((c) => CHECK_PANE(s.id, c.id) === key).map((c) => ({ ...c, sid: s.id })));
 const paneBad = (key) => paneChecks(key).filter((c) => !c.optional && (c.state === 'missing' || c.state === 'error'));
 const STRIP_STATE = { missing: '没弄好', error: '出错了', running: '检测中' };
@@ -2241,7 +2590,7 @@ const STRIP_STATE = { missing: '没弄好', error: '出错了', running: '检测
  */
 function strip(key) {
   const box = el('div', 'strip'); box.id = 'set-strip';
-  const list = paneChecks(key).filter((c) => c.state !== 'ok' && (!FRAMES[key] || c.sid === 'tools') && !(key === CC && c.id.startsWith('mcp:')));
+  const list = paneChecks(key).filter((c) => c.state !== 'ok' && ((!FRAMES[key] && key !== GENERAL) || c.sid === 'tools') && !(key === CC && c.id.startsWith('mcp:')));
   for (const c of list) {
     const row = el('div', 'strow');
     row.append(el('span', 'ccst ' + c.state, STRIP_STATE[c.state] || c.state), el('b', null, c.label), el('span', 'stdt', c.detail || ''));
@@ -2259,7 +2608,7 @@ function strip(key) {
 }
 function paintStrip() { const s = $('set-strip'); if (s && draft) s.replaceWith(strip(pane)); }
 
-/* ---------- 设置 → Claude Code：API 来源（进保存条）---------- */
+/* ---------- 设置 → Claude Code：API 来源（进 draft，改了就存）---------- */
 /** 每个来源最近一次怎么样、在不在歇（只在服务端内存里，重启清零） */
 let apiHealthMap = {};
 async function loadApiHealth() {
@@ -2276,14 +2625,14 @@ function healthText(a) {
 }
 
 function apiBlock() {
-  const b = blk('API 来源', '按顺序用：前一个额度用完、限流、令牌失效，自动换下一个接着跑。模板只选档位，这里填每一档在各来源上叫什么。改完点底下「保存」。');
+  const b = blk('API 来源', '按顺序用，额度用完、限流、令牌失效就换下一个。模板只选档位，这里填每档叫什么。');
   if (!draft.apis.length) b.appendChild(el('p', 'hint', '一个都没配：跟 claude 自己的配置走（' + (cfg.ownClaude || '?') + '）。'));
   draft.apis.forEach((a, i) => b.appendChild(apiRow(a, i)));
   const uniq = (n) => { let x = n, i = 2; while (draft.apis.some((a) => a.name === x)) x = n + ' ' + i++; return x; };
   const add = (a) => () => { draft.apis.push(a()); touch(); rerenderPane(); };
   const acts = el('div', 'inrow'); acts.style.marginTop = '12px';
-  acts.append(btn('+ 网关', add(() => ({ name: uniq('网关'), kind: 'gateway', baseUrl: '', models: {} })), 'ghost'),
-    btn('+ Claude 订阅', add(() => ({ name: uniq('Claude 订阅'), kind: 'subscription', models: {} })), 'ghost'));
+  acts.append(withIco(btn('网关', add(() => ({ name: uniq('网关'), kind: 'gateway', baseUrl: '', models: {} })), 'ghost'), 'plus'),
+    withIco(btn('Claude 订阅', add(() => ({ name: uniq('Claude 订阅'), kind: 'subscription', models: {} })), 'ghost'), 'plus'));
   b.appendChild(acts);
   return b;
 }
@@ -2297,14 +2646,13 @@ function apiRow(a, i) {
   name.oninput = () => { a.name = name.value.trim(); touch(); };
   name.onchange = () => { for (const t of Object.values(draft.templates)) if (t.api === prev) t.api = a.name; prev = a.name; touch(); };
   const move = (d) => () => { [draft.apis[i], draft.apis[i + d]] = [draft.apis[i + d], draft.apis[i]]; touch(); rerenderPane(); };
-  const up = btn('↑', move(-1), 'ghost'), down = btn('↓', move(1), 'ghost');
+  const up = withIco(btn('往前挪', move(-1), 'ghost'), 'arrow-up', true), down = withIco(btn('往后挪', move(1), 'ghost'), 'arrow-down', true);
   up.disabled = i === 0; down.disabled = i === draft.apis.length - 1;
-  up.setAttribute('aria-label', '往前挪'); down.setAttribute('aria-label', '往后挪');
-  const del = btn('删掉', () => {
+  const del = withIco(btn('删掉', () => {
     draft.apis.splice(i, 1);
     for (const t of Object.values(draft.templates)) if (t.api === a.name) delete t.api;   // 固定用它的模板就不固定了
     touch(); rerenderPane();
-  }, 'ghost danger');
+  }, 'ghost danger'), 'trash-2', true);
   const h = el('div', 'apih');
   h.append(el('span', 'pmeta', String(i + 1)), name, el('span', 'badge', sub ? 'Claude 订阅' : '网关'), up, down, del);
   box.appendChild(h);
@@ -2333,7 +2681,7 @@ function apiRow(a, i) {
     g.appendChild(fi(k + ' · ' + cn, m));
   }
   box.appendChild(g);
-  box.appendChild(el('p', 'hint', sub ? '订阅直接认 opus / sonnet / haiku，一般不用填。' : '每一档在这个网关上叫什么。只认一个名字的网关（比如 claude-auto）三格都填它；官方 API 不用填。'));
+  box.appendChild(el('p', 'hint', sub ? '订阅直接认 opus / sonnet / haiku，一般不用填。' : '每档在这个网关上叫什么；只认一个名字的三格都填它，官方 API 不用填。'));
 
   const [ht, hbad] = healthText(a);
   const res = el('p', 'hint' + (hbad ? ' bad' : ''), ht);
@@ -2454,9 +2802,12 @@ async function loadCodex(edit) {
   finally { codexBusy = false; paint(); }
 }
 
-function codexModelFields(model, effort, template, locked, change) {
+// 速度档：配置里写 fast，模型目录里叫 priority / Fast，三种写法都认
+const tierName = (id, tiers) => id === 'default' ? '标准' : tiers?.find(t => t.id === id || t.name.toLowerCase() === id)?.name || id;
+
+function codexModelFields(model, effort, tier, template, locked, change) {
   const models = codexData?.models || [];
-  const ms = el('select'), es = el('select');
+  const ms = el('select'), es = el('select'), ts = el('select');
   ms.add(new Option(template ? '跟随 Codex 设置' : 'Codex 默认模型', ''));
   for (const m of models) ms.add(new Option(m.label, m.model));
   if (model && !models.some(m => m.model === model)) ms.add(new Option(model + '（当前配置）', model));
@@ -2474,11 +2825,25 @@ function codexModelFields(model, effort, template, locked, change) {
     es.value = preserve || m?.efforts.includes(effort) ? effort : '';
     es.disabled = locked || (!m?.efforts.length && !effort);
   }
-  efforts(true);
-  ms.onchange = () => { efforts(false); effort = es.value; change(ms.value, effort); };
-  es.onchange = () => { effort = es.value; change(ms.value, effort); };
+  function tiers(preserve) {
+    const effective = ms.value || (template && codexData?.model);
+    const m = models.find(m => effective ? m.model === effective : m.isDefault);
+    const list = [{ id: 'default', name: '标准', description: '' }, ...(m?.tiers || [])];
+    ts.replaceChildren(new Option('跟随 Codex 设置（' + (codexData?.tier ? tierName(codexData.tier, m?.tiers) : '标准') + '）', ''));
+    for (const t of list) ts.add(new Option(t.name + (t.description ? ' — ' + t.description : ''), t.id));
+    if (preserve && tier && !list.some(t => t.id === tier)) {
+      const old = new Option(tier + '（当前配置）', tier); old.disabled = true; ts.add(old);
+    }
+    ts.value = preserve || list.some(t => t.id === tier) ? tier : '';
+    ts.disabled = locked;
+  }
+  efforts(true); tiers(true);
+  const save = () => { effort = es.value; tier = ts.value; change(ms.value, effort, tier); };
+  ms.onchange = () => { efforts(false); tiers(false); save(); };
+  es.onchange = ts.onchange = save;
+  if (template) { const f = document.createDocumentFragment(); f.append(row('模型', ms), row('推理强度', es), row('速度', ts, 'Fast 更快，额度用得多')); return f; }
   const g = el('div', 'grid2');
-  g.append(fi(template ? '模型' : '默认模型', ms), fi('推理强度（effort）', es));
+  g.append(fi('默认模型', ms), fi('推理强度（effort）', es), fi('速度（Fast 更快、额度用得多）', ts));
   return g;
 }
 
@@ -2498,7 +2863,7 @@ function paneCodex(head, body) {
   basic.appendChild(ccRow('已连接', [d.connection], []));
   if (d.file) basic.appendChild(ccRow('配置文件', [d.file], []));
   const def = d.models.find((m) => m.model === d.model) || d.models.find((m) => m.isDefault);
-  basic.appendChild(ccRow('默认模型', [(def?.label || d.model || '（Codex 自己挑）') + (d.effort ? ' · 推理强度 ' + d.effort : '')], []));
+  basic.appendChild(ccRow('默认模型', [(def?.label || d.model || '（Codex 自己挑）') + (d.effort ? ' · 推理强度 ' + d.effort : '') + ' · 速度 ' + (d.tier ? tierName(d.tier, def?.tiers) : '标准')], []));
   body.appendChild(basic);
 
   for (const [key, label] of [['mcp', 'MCP 服务'], ['plugins', '插件']]) {
@@ -2551,7 +2916,7 @@ function paneCC(head, body) {
   head.appendChild(rb);
 
   body.appendChild(apiBlock());
-  const intro = el('p', 'hint', '下面插件、MCP、skill 的操作点了就生效，不用保存；新的 @ 就用上。');
+  const intro = el('p', 'hint', '插件、MCP、skill 的操作点了就做，新的 @ 就用上。');
   if (cc?.configDir) intro.append(el('br'), '配置在 ' + cc.configDir + (ccSync?.available ? '（跟你自己终端里的 Claude Code 分开）' : ''));
   intro.style.marginTop = '22px';
   body.appendChild(intro);
@@ -2742,7 +3107,7 @@ async function paintExplain() {
   const jt = $('judge-target'), j = d.lines.find((l) => l.k === '判定');
   if (jt && j) { jt.textContent = t.judge ? j.v : ''; jt.className = 'hint' + (j.bad ? ' bad' : ''); jt.hidden = !t.judge; }
   const tr = $('explain-try');
-  if (tr) { const dirty = changes().length; tr.disabled = dirty > 0; tr.title = dirty ? '有改动没保存：先保存，试跑用的是保存过的配置' : '按这个模板真跑一次，卡片发给你自己'; }
+  if (tr) tr.title = '按这个模板真跑一次，卡片发给你自己';
 }
 
 function paneTemplate(head, body, name) {
@@ -2752,19 +3117,23 @@ function paneTemplate(head, body, name) {
 
   const title = el('input', 'ptitle'); title.value = name; title.setAttribute('aria-label', '模板名');
   // 宽度跟着字走（field-sizing 不是哪儿都有）：中文按 1em、其它按 0.6em 估
-  const fit = () => { title.style.width = [...title.value].reduce((w, c) => w + (c.charCodeAt(0) > 255 ? 1 : 0.6), 1.4) + 'em'; };
+  const fit = () => { title.style.width = [...title.value].reduce((w, c) => w + (c.charCodeAt(0) > 255 ? 1 : 0.6), 0.9) + 'em'; };
   title.oninput = fit; fit();
   title.onchange = () => renameTemplate(name, title.value.trim(), title);
-  head.appendChild(title);
+  title.title = '点这里改模板名，改完回车或点别处';
+  // 标题本身就是输入框，光看不出能改：旁边放支笔，点了就进去改
+  const ren = withIco(btn('改名', () => { title.focus(); title.select(); }, 'ghost'), 'pencil', true);
+  ren.classList.add('renbtn');
+  head.append(title, ren);
   for (const [, , label] of defs) head.appendChild(el('span', 'badge', label + '默认'));
   const users = usersOf(name);
   const n = useCount(name);
-  head.appendChild(el('span', 'pmeta', n ? n + ' 个会话在用' : '没有会话在用'));
-  if (!defs.length) { const dh = el('span', 'pmeta'); dh.append('默认模板在 ', goLink('@我', USER), ' / ', goLink('@机器人', BOT), ' 页里选'); head.appendChild(dh); }
+  if (n) head.appendChild(el('span', 'pmeta', n + ' 个会话在用'));
 
   // 实际会怎么跑：放最上面，下面改一处这里跟着变
-  const be = blk('实际会怎么跑', '按页面上现在这份算（没保存的也算），跟真跑时用同一套规则。');
-  const tryBtn = btn('用这个模板试跑', () => { if (!changes().length) openRun(undefined, name); });
+  const be = blk('实际会怎么跑');
+  // 试跑用的是存上的那份：先把手上的存掉
+  const tryBtn = btn('用这个模板试跑', async () => { await saveNow(); if (!changes().length) openRun(undefined, name); });
   tryBtn.id = 'explain-try';
   be.querySelector('.blkh').append(el('span', 'spacer'), tryBtn);
   const kv = el('dl', 'kv eff'); kv.id = 'explain'; kv.appendChild(el('dd', 'note', '计算中…'));
@@ -2788,12 +3157,12 @@ function paneTemplate(head, body, name) {
       setOr(t, 'model', (original?.agent || 'claude') === value ? original?.model : undefined);
       // 权限按档位带过去；另一边的字段删掉，免得 config.json 里留个不生效的「全放开」
       if (value === 'codex') { delete t.permissionMode; setOr(t, 'codexSandbox', level.codex === 'read-only' ? undefined : level.codex); }
-      else { delete t.codexSandbox; delete t.codexEffort; t.permissionMode = level.claude; }
+      else { delete t.codexSandbox; delete t.codexEffort; delete t.codexTier; t.permissionMode = level.claude; }
       touch(); rerenderPane();
     };
     engine.appendChild(button);
   }
-  b1.appendChild(fi('执行器', engine, codex ? '通过本机 Codex App Server 回答，模型留空时使用 Codex 自己的配置。' : undefined));
+  b1.appendChild(row('执行器', engine, codex ? '走本机 Codex App，模型留空用 Codex 自己的配置' : undefined));
   const projHint = el('p', 'hint');
   const syncProj = () => {
     projHint.className = 'hint' + (t.project ? '' : ' bad');
@@ -2802,8 +3171,8 @@ function paneTemplate(head, body, name) {
   const proj = projPicker(t.project || '', (v) => { setOr(t, 'project', v); syncProj(); touch(); });
   syncProj();
   if (codex) {
-    b1.append(fi('项目', proj, projHint), codexModelFields(t.model || '', t.codexEffort || '', true, codexBusy || !codexData, (model, effort) => {
-      setOr(t, 'model', model); setOr(t, 'codexEffort', effort); touch();
+    b1.append(row('项目', proj, projHint), codexModelFields(t.model || '', t.codexEffort || '', t.codexTier || '', true, codexBusy || !codexData, (model, effort, tier) => {
+      setOr(t, 'model', model); setOr(t, 'codexEffort', effort); setOr(t, 'codexTier', tier); touch();
     }));
     if (!codexData && !codexBusy && !codexError) queueMicrotask(() => loadCodex());
     if (codexError) b1.append(el('p', 'warn', codexError), btn('重新连接', () => loadCodex()));
@@ -2826,8 +3195,15 @@ function paneTemplate(head, body, name) {
     };
     custom.oninput = () => { setOr(t, 'model', custom.value.trim()); touch(); };
     const mh = el('p', 'hint', '档位在每个来源上叫什么，在 ');
-    mh.append(goLink('API', API), ' 里填。写完整模型名就原样发给每个来源。');
-    const g = el('div', 'grid2'); g.append(fi('项目', proj, projHint), fi('模型', [ms, custom], mh)); b1.appendChild(g);
+    mh.append(goLink('API', API), ' 里填');
+    // 打哪个 API：默认按「API 来源」的顺序，出问题自动换；也可以固定用其中一个（固定了就不换）
+    const api = el('select');
+    api.append(new Option('按顺序用，出问题换下一个', ''), ...draft.apis.map((a) => new Option('固定用「' + a.name + '」', a.name)));
+    api.value = draft.apis.some((a) => a.name === t.api) ? t.api : '';
+    api.onchange = () => { if (api.value) t.api = api.value; else delete t.api; touch(); };
+    const ah = el('p', 'hint', draft.apis.length ? draft.apis.map((a) => a.name).join(' → ') + ' · ' : '没配来源，跟 claude 自己的配置走 · ');
+    ah.appendChild(goLink(draft.apis.length ? '改来源' : '去配', API));
+    b1.append(row('项目', proj, projHint), row('模型', [ms, custom], mh), row('API', api, ah));
   }
 
   const seg = el('div', 'seg2'); seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', '权限');
@@ -2847,16 +3223,18 @@ function paneTemplate(head, body, name) {
     seg.appendChild(btn);
   }
   syncPerm();
-  b1.appendChild(fi('权限', seg, permHint));
+  b1.appendChild(row('权限', seg, permHint));
   body.appendChild(b1);
 
   // 怎么回
-  const b2 = blk('怎么回', '模板的回复要求。留空时使用执行器自己的指令。');
-  const ta = el('textarea', 'prose'); ta.rows = 9; ta.value = t.prompt || ''; ta.placeholder = '留空 = 不加系统提示词';
+  const b2 = blk('怎么回', '留空 = 用执行器自己的指令。');
+  // 两段长提示词平时只露开头几行（页面太长），点进去展开改
+  const ta = el('textarea', 'prose fold'); ta.rows = 12; ta.value = t.prompt || ''; ta.placeholder = '留空 = 不加系统提示词';
   ta.setAttribute('aria-label', '系统提示词');
   ta.oninput = () => { setOr(t, 'prompt', ta.value.trim()); touch(); };
   const fill = el('button', 'link', '填入内置默认那段');
-  fill.onclick = () => { ta.value = cfg.defaultPrompt; setOr(t, 'prompt', ta.value.trim()); touch(); };
+  // 改了就存，覆盖掉就回不来了：里面有字先问一句
+  fill.onclick = async () => { if (ta.value.trim() && !(await ask('用内置默认那段盖掉现在的提示词？', '盖掉'))) return; ta.value = cfg.defaultPrompt; setOr(t, 'prompt', ta.value.trim()); touch(); };
   const ph = el('p', 'hint'); ph.appendChild(fill);
   b2.append(ta, ph);
   body.appendChild(b2);
@@ -2871,17 +3249,17 @@ function paneTemplate(head, body, name) {
   const jtg = el('p', 'hint'); jtg.id = 'judge-target'; jtg.hidden = true;
   b3.appendChild(jtg);
   if (t.judge) {
-    const jtip = el('p', 'hint', '先拿这段提示词直接调一次判定接口（不带工具，一两秒）：要回才交给执行器；不用回就算了；转给我 = 私聊你一条；叫停 = 掐掉这个会话里在跑的。默认走网关的 haiku 档，也可以 ');
-    jtip.append(goLink('在「常规」开启 Google Decisions API', GENERAL), '。');
+    const jtip = el('p', 'hint', '要回才交给执行器；转给我 = 私聊你一条；叫停 = 掐掉在跑的。');
+    jtip.append(goLink('换判定接口', JUDGE));
     b3.appendChild(jtip);
-    const jt = el('textarea', 'prose'); jt.rows = 11; jt.value = t.judge; jt.setAttribute('aria-label', '判定提示词');
+    const jt = el('textarea', 'prose fold'); jt.rows = 14; jt.value = t.judge; jt.setAttribute('aria-label', '判定提示词');
     jt.oninput = () => { setOr(t, 'judge', jt.value.trim()); touch(); };
     const jf = el('button', 'link', '换成内置默认判定');
-    jf.onclick = () => { jt.value = cfg.defaultJudge; t.judge = cfg.defaultJudge; touch(); };
+    jf.onclick = async () => { if (jt.value.trim() && jt.value.trim() !== cfg.defaultJudge.trim() && !(await ask('用内置默认判定盖掉现在这段？', '盖掉'))) return; jt.value = cfg.defaultJudge; t.judge = cfg.defaultJudge; touch(); };
     const jh = el('p', 'hint'); jh.appendChild(jf);
     b3.append(jt, jh);
   } else {
-    b3.appendChild(el('p', 'hint', '关着：每条 @ 都直接交给所选执行器。'));
+    b3.appendChild(el('p', 'hint', '关着：每条都直接交给执行器。'));
   }
   body.appendChild(b3);
 
@@ -2893,23 +3271,12 @@ function paneTemplate(head, body, name) {
   adv.appendChild(sm);
   const ab = el('div', 'advbody');
 
-  const g5 = el('div', 'grid2');
   if (!codex) {
-    // 打哪个 API：默认按「API」页那张表的顺序，出问题自动换；也可以固定用其中一个（固定了就不换）
-    const api = el('select');
-    api.append(new Option('按顺序用，出问题自动换下一个', ''), ...draft.apis.map((a) => new Option('固定用「' + a.name + '」', a.name)));
-    api.value = draft.apis.some((a) => a.name === t.api) ? t.api : '';
-    api.onchange = () => { if (api.value) t.api = api.value; else delete t.api; touch(); };
-    const bgw = blk('API', draft.apis.length ? '来源：' + draft.apis.map((a) => a.name).join(' → ') + '。'
-      : '还没配 API 来源，跟 claude 自己的配置走（' + (cfg.ownClaude || '?') + '）。');
-    bgw.querySelector('.hint').appendChild(goLink(draft.apis.length ? '加来源、排顺序、换 key' : '去配', API));
-    bgw.append(api);
-    body.appendChild(bgw);   // 不塞在「高级」里：打到哪是最该一眼看到的
 
     const cs = el('textarea'); cs.rows = 5; cs.spellcheck = false;
     cs.value = t.claudeSettings ? JSON.stringify(t.claudeSettings, null, 2) : '';
     cs.placeholder = '{ "env": { "ANTHROPIC_MODEL": "xxx" } }';
-    const CS_HINT = '跟 ~/.claude/settings.json 一个格式，叠在它上面。换了网关、模型名对不上时，在 env 里改 ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_*_MODEL。';
+    const CS_HINT = '叠在 ~/.claude/settings.json 上，格式一样';
     const csHint = el('p', 'hint', CS_HINT);
     cs.oninput = () => {
       const v = cs.value.trim();
@@ -2923,14 +3290,13 @@ function paneTemplate(head, body, name) {
         csHint.className = 'hint'; csHint.textContent = CS_HINT; touch();
       } catch (e) { csHint.className = 'hint bad'; csHint.textContent = 'JSON 不对，这次没记上：' + e.message; }
     };
-    ab.appendChild(fi('Claude Code settings（JSON）', cs, csHint));
+    ab.appendChild(row('settings', cs, csHint));
 
     const args = el('input'); args.value = (t.claudeArgs || []).join(' '); args.placeholder = '--max-turns 30';
     args.oninput = () => { setOr(t, 'claudeArgs', args.value.split(/\s+/).filter(Boolean)); touch(); };
-    g5.appendChild(fi('额外参数', args));
+    ab.appendChild(row('额外参数', args));
   }
-  g5.appendChild(fi('自测', sw(t.self, '也处理我自己发的消息', (on) => { setOr(t, 'self', on || undefined); touch(); })));
-  ab.appendChild(g5);
+  ab.appendChild(row('自测', sw(t.self, '也处理我自己发的消息', (on) => { setOr(t, 'self', on || undefined); touch(); })));
   adv.appendChild(ab);
   body.appendChild(adv);
 
@@ -2943,7 +3309,7 @@ function paneTemplate(head, body, name) {
     h.append('换一个默认模板。');
     bd.appendChild(h);
   } else {
-    bd.appendChild(el('p', 'hint', users.length ? users.length + ' 个会话在用它，删了改用默认模板「' + draft.user.defaultTemplate + '」。保存后才真删。' : '没有会话在用它。保存后才真删。'));
+    bd.appendChild(el('p', 'hint', users.length ? users.length + ' 个会话在用它，删了改用默认模板「' + draft.user.defaultTemplate + '」。' : '没有会话在用它。'));
     const del = el('button', 'danger', '删除模板「' + name + '」');
     del.onclick = () => deleteTemplate(name);
     const r = el('div', 'inrow'); r.appendChild(del);
@@ -3073,6 +3439,7 @@ async function deleteTemplate(name) {
   if (draft.bot.defaultTemplate === name) draft.bot.defaultTemplate = Object.keys(draft.templates)[0];
   pane = draft.user.defaultTemplate;
   renderSettings();
+  queueSave(0);
 }
 function renameTemplate(from, to, input) {
   if (!to || to === from) { input.value = from; return; }
@@ -3089,6 +3456,7 @@ function renameTemplate(from, to, input) {
   if (from in judgeStash) { judgeStash[to] = judgeStash[from]; delete judgeStash[from]; }
   pane = to;
   renderSettings();
+  queueSave(0);
 }
 
 async function post(url, body) {
@@ -3101,23 +3469,6 @@ $('btn-cfg').onclick = () => { if (draft) closeSettings(); else openSettings(cfg
 setInterval(() => { if (cfg?.usesClaude || pane === CC) loadCC(true); }, 30 * 60_000);
 $('btn-setup').onclick = () => leave('/setup');
 $('set-body').addEventListener('scroll', () => $('set-head').classList.toggle('is-scrolled', $('set-body').scrollTop > 0));
-$('set-revert').onclick = () => { draft = JSON.parse(JSON.stringify(saved)); renamed = {}; judgeStash = {}; renderSettings(); };
-$('set-save').onclick = async () => {
-  const st = $('set-stat');
-  st.textContent = '保存中…'; st.className = 'note';
-  $('set-save').disabled = true;
-  pendingReload = true;   // 服务端推回新配置时重建 draft（可能比这个响应先到）
-  const { hasKey, ...decisionApi } = draft.decisionApi || {};
-  const d = await post('/api/config', { ...draft, apis: draft.apis.map(({ hasToken, ...a }) => a), decisionApi }).catch((e) => ({ error: e.message }));
-  if (!d.ok) {
-    pendingReload = false;
-    st.textContent = '没保存上：' + d.error; st.className = 'warn';
-    $('set-save').disabled = false;
-    return;
-  }
-  keepStat = d.warnings?.length ? '⚠ 已保存，但' + d.warnings.join('；') : '已保存，下一条 @ 就用新配置';
-  if (draft) renderFoot();
-};
 
 /* ---------- 会话头上：开不开 + 用哪个模板，切了立刻生效 ---------- */
 function chatCtl(chatId) {
@@ -3159,7 +3510,7 @@ function modeRow(chatId, mode, name) {
     }
     sel.value = m.resolved?.[chatId]?.template || m.defaultTemplate;
     sel.onchange = () => send({ on: true, template: sel.value });
-    const edit = el('button', 'ghost', '编辑'); edit.title = '编辑这个模板';
+    const edit = withIco(el('button', 'ghost', '编辑'), 'pencil', true); edit.title = '编辑这个模板';
     edit.onclick = () => openSettings(sel.value);
     const tpl = el('span', 'chatctl-tpl');
     tpl.append(sel, edit);
@@ -3167,6 +3518,170 @@ function modeRow(chatId, mode, name) {
   }
   row.appendChild(msg);
   return row;
+}
+
+/* ---------- 定时任务：左栏一组，中栏是它自己的页（开关、模板、发到哪立刻生效），编辑在弹窗里 ---------- */
+const WEEK = '日一二三四五六';
+const runAt = (t) => { const d = new Date(t); return (d.getMonth() + 1) + '/' + d.getDate() + ' 周' + WEEK[d.getDay()] + ' ' + d.toTimeString().slice(0, 5); };
+/** 接下来几次，按 cron 缓存：中栏每来一个事件都重画，别每次都问服务端。第一次过了就重取 */
+const nextCache = new Map();
+function nextOf(cron) {
+  const c = nextCache.get(cron);
+  if (c && !(c.d?.next?.[0] <= Date.now())) return c.p;
+  const e = { p: post('/api/cron', { cron }).catch((x) => ({ error: x.message })), d: null };
+  e.p.then((d) => { e.d = d; if (!d.cron) nextCache.delete(cron); });   // 网络错不记，下次重试
+  nextCache.set(cron, e);
+  return e.p;
+}
+let schedErr = null;   // { name, text }：开关上次改失败的原因（重画后接着显示）
+
+/** 会话头上的「定时任务」：这个会话的（全部作业页放「发给自己」的），一行一个。开关立刻生效，其余在「编辑」里 */
+function schedSection(chatId) {
+  const box = el('div', 'scheds');
+  const h = el('div', 'schedh');
+  h.append(el('span', null, chatId ? '定时任务' : '定时任务 · 发给自己'), withIco(btn('定时任务', () => openSched(null, chatId), 'ghost'), 'plus'));
+  box.appendChild(h);
+  for (const x of schedsOf(chatId)) box.appendChild(schedItem(x));
+  return box;
+}
+function schedItem(x) {
+  const wrap = el('div');
+  const row = el('div', 'sched');
+  const s = sw(x.on, '', async (on) => {
+    schedErr = null;
+    const d = await post('/api/schedule', { from: x.name, schedule: { ...x, on } }).catch((e) => ({ error: e.message }));
+    if (!d.ok) { schedErr = { name: x.name, text: d.error }; renderMid(); }   // 成功就等服务端推新配置过来重画
+  });
+  s.title = x.on ? '到点自动跑（点了关掉）' : '关着（点了打开）';
+  // 栏窄：模板打头（决定能不能跑），再是下次几点、谁发；cron 和全文放悬停里
+  const tplName = cfg.templates[x.template] ? x.template : x.template + '（已删）';
+  const who = x.mode === 'bot' ? '机器人发' : '你发';
+  const txt = el('div', 'stxt');
+  const sub = el('small', null, [tplName, x.on ? '' : '关着 · ' + x.cron, who].filter(Boolean).join(' · '));
+  sub.title = ['模板 ' + tplName, x.cron, who].join(' · ');
+  if (x.on) nextOf(x.cron).then((d) => {
+    const at = d.error ? 'cron 不对' : d.next?.length ? '下次 ' + runAt(d.next[0]).replace(/ 周./, '') : '一年内不会跑';
+    sub.textContent = [tplName, at, who].join(' · ');
+  });
+  txt.append(el('b', null, x.name), sub);
+  txt.title = '看这个任务跑过的几次'; txt.style.cursor = 'pointer';
+  txt.onclick = () => setJq('定时 · ' + x.name);
+  const busy = [...jobs.values()].some((j) => j.cron === x.name && j.status === 'running');
+  const run = withIco(btn(busy ? '在跑…' : '跑一次', async () => {
+    run.disabled = true;
+    const d = await post('/api/schedule/run', { name: x.name }).catch((e) => ({ error: e.message }));
+    if (d.error) { schedErr = { name: x.name, text: d.error }; renderMid(); return; }
+    sel = d.id; renderAll();
+  }, 'ghost'), 'play', true);
+  run.disabled = busy;
+  row.append(s, txt, run, withIco(btn('编辑', () => openSched(x.name), 'ghost'), 'pencil', true));
+  wrap.appendChild(row);
+  if (schedErr?.name === x.name) wrap.appendChild(el('span', 'warn', schedErr.text));
+  return wrap;
+}
+
+/** 模板下拉。选的模板被删了就多一项「（已删）」占着，让人看见要重选 */
+function tplSelect(v) {
+  const t = el('select'); t.setAttribute('aria-label', '用哪个模板跑');
+  for (const n of Object.keys(cfg.templates)) t.appendChild(new Option(n, n));
+  if (v && !cfg.templates[v]) t.appendChild(new Option(v + '（已删，重新选一个）', v));
+  t.value = v;
+  return t;
+}
+/** 这个模板会怎么跑，一句话；Codex 没全放开就标红说 MCP 用不了（实测会被拒，见 web.ts 的 explainTemplate） */
+function tplNote(name, p) {
+  const t = cfg.templates[name];
+  if (!t) { p.className = 'hint bad'; p.textContent = '这个模板已经删了，跑不了'; return; }
+  const noMcp = t.agent === 'codex' && t.codexSandbox !== 'danger-full-access';
+  p.className = 'hint' + (noMcp ? ' bad' : '');
+  p.textContent = [agentName(t), permLabel(t), t.project ? '在 ' + projName(t.project) + ' 里跑' : '没配项目，跑不了'].join(' · ')
+    + (noMcp ? '。Codex 这一档调 MCP 要人批准，后台没人批，查库 / 日志 / 监控都会被拒；要用 MCP 选「全放开」的模板' : '');
+}
+
+/** 新建 / 编辑定时任务。会话是定的（从哪个会话点进来就是哪个），保存即生效 */
+function openSched(name, chatId = '') {
+  const orig = name ? schedOf(name) : null;
+  const where = orig ? orig.chatId || '' : chatId;
+  let n = '巡检', k = 2;
+  while (schedOf(n)) n = '巡检' + k++;
+  // 模板必选：新建时先填这个会话现在用的（你发看 @我、机器人发看 @机器人），要换就在下拉里换
+  const now = (where && resolvedFor('user', where)?.template) || cfg.user.defaultTemplate;
+  const x = orig ? JSON.parse(JSON.stringify(orig)) : { name: n, on: true, cron: '0 9 * * 1-5', template: now, prompt: '', ...(where && { chatId: where }) };
+  const title = (orig ? '编辑' : '新建') + '定时任务';
+  const d = el('dialog', 'sheetdlg'), sheet = el('div', 'sheet');
+  sheet.setAttribute('aria-label', title);
+  const hd = el('header');
+  const close = withIco(btn('关闭', () => d.close(), 'icon'), 'x', true);
+  const at = el('span', 'sched-at', where ? chatName(where) : '发给自己'); at.title = at.textContent;
+  hd.append(el('h2', null, title), at, close);
+  const body = el('div', 'sbody');
+
+  const nm = el('input'); nm.value = x.name;
+  nm.oninput = () => { x.name = nm.value.trim(); };
+  // 谁来发：跟两个入口一个意思。模板「跟会话走」= 这个会话在这个入口上绑的那个，换了入口跟着变
+  const who = el('select'); who.setAttribute('aria-label', '谁来发');
+  who.append(new Option('你（以你的身份发）', ''), new Option('机器人', 'bot'));
+  who.value = x.mode || '';
+  const tpl = tplSelect(x.template);
+  const tplHint = el('p', 'hint');
+  tpl.onchange = () => { x.template = tpl.value; tplNote(x.template, tplHint); };
+  tplNote(x.template, tplHint);
+  who.onchange = () => { if (who.value) x.mode = 'bot'; else delete x.mode; whoHint.textContent = whoText(); };
+  const whoText = () => x.mode === 'bot'
+    ? (where ? '机器人得在这个群里。群里在卡片的话题里 @机器人 追问能接着这次查' : '机器人私聊你')
+    : (where ? '以你的身份发。群里在卡片的话题里 @你 追问能接着这次查（这个会话得开着 @我 自动回）' : '以你的身份发给你自己');
+  const whoHint = el('p', 'hint', whoText());
+  const g = el('div', 'grid2');
+  g.append(fi('名字', nm), fi('用哪个模板跑', tpl, tplHint), fi('谁来发', who, whoHint));
+
+  // 什么时候：手填 cron，底下预览接下来几次
+  const cron = el('input'); cron.value = x.cron; cron.spellcheck = false; cron.placeholder = '分 时 日 月 周，比如 0 9 * * 1-5（工作日 9 点）、*/30 * * * *（每半小时）';
+  const prev = el('p', 'hint');
+  const preview = async () => {
+    const expr = x.cron;
+    const r = await nextOf(expr);
+    if (expr !== x.cron) return;   // 又改了，以后面那次为准
+    prev.className = 'hint' + (r.error ? ' bad' : '');
+    prev.textContent = r.error ? 'cron 不对：' + r.error : r.next.length ? '接下来：' + r.next.map(runAt).join('、') : '一年内一次都不会跑';
+  };
+  let tm;
+  cron.oninput = () => { x.cron = cron.value.trim(); clearTimeout(tm); tm = setTimeout(preview, 300); };
+  preview();
+
+  const ta = el('textarea', 'prose'); ta.rows = 5; ta.value = x.prompt;
+  ta.placeholder = '比如：看一下最近一小时的错误日志和告警，有异常就列出来、说说可能的原因；都正常就说一切正常';
+  ta.oninput = () => { x.prompt = ta.value.trim(); };
+
+  body.append(g, fi('什么时候（本机时间）', cron, prev),
+    fi('让它干什么', ta, '跑完会判断要不要发：有问题、或者本来就是要一份报告 / 汇总的才发；只是检查、结果一切正常的不发，只在后台留记录'),
+    sw(x.on, '到点自动跑', (on) => { x.on = on; }));
+
+  const foot = el('footer', 'sfoot');
+  const stat = el('span', 'note'); stat.style.margin = '0';
+  const ok = btn(orig ? '保存' : '创建', async () => {
+    ok.disabled = true; stat.className = 'note'; stat.textContent = '保存中…';
+    const r = await post('/api/schedule', { from: orig?.name, schedule: x }).catch((e) => ({ error: e.message }));
+    ok.disabled = false;
+    if (!r.ok) { stat.className = 'warn'; stat.textContent = r.error; return; }
+    d.close(); renderAll();
+  }, 'primary');
+  foot.append(ok, btn('取消', () => d.close()), stat);
+  if (orig) {
+    const del = btn('删掉', async () => {
+      if (!(await ask('删掉定时任务「' + orig.name + '」？跑过的记录还留着', '删掉'))) return;
+      const r = await post('/api/schedule', { from: orig.name, delete: true }).catch((e) => ({ error: e.message }));
+      if (!r.ok) { stat.className = 'warn'; stat.textContent = r.error; return; }
+      d.close(); renderAll();
+    }, 'ghost danger');
+    del.style.marginLeft = 'auto';
+    foot.append(del);
+  }
+  sheet.append(hd, body, foot);
+  d.append(sheet);
+  d.addEventListener('close', () => d.remove());
+  document.body.append(d);
+  d.showModal();
+  nm.focus();
 }
 
 /* ---------- 对话底下的输入框：在这一串的 session 上接着问 ---------- */
@@ -3230,7 +3745,7 @@ function setRunProj(v) {
   runProj = v;
   $('r-projbox').replaceChildren(projPicker(v, (x) => { runProj = x; echoRun(); }, '跟模板走'));
 }
-function openRun(job, template) {
+function openRun(job, template, chatId = job?.chatId || '') {
   runMode = job?.mode === 'bot' ? 'bot' : 'user';
   const ts = $('r-tpl');
   ts.replaceChildren(new Option('跟会话走', ''), ...Object.keys(cfg.templates).map((n) => new Option(n, n)));
@@ -3239,8 +3754,8 @@ function openRun(job, template) {
   s.textContent = '';
   const none = el('option'); none.value = ''; none.textContent = '（不指定，用默认配置）';
   s.appendChild(none);
-  for (const id of new Set([...Object.keys(cfg[runMode].chats), ...(job?.chatId ? [job.chatId] : [])])) { const o = el('option'); o.value = id; o.textContent = chatName(id); s.appendChild(o); }
-  s.value = job?.chatId || '';
+  for (const id of new Set([...Object.keys(cfg[runMode].chats), ...(chatId ? [chatId] : [])])) { const o = el('option'); o.value = id; o.textContent = chatName(id); s.appendChild(o); }
+  s.value = chatId;
   setRunProj((job && job.project) || runR(s.value)?.project || '');
   $('r-q').value = job ? job.q : '';
   $('run-stat').textContent = '';
@@ -3263,7 +3778,7 @@ function echoRun() {
     line('执行器', agentName(r)),
     line('权限', permLabel(r)),
     line('模型', r?.model || agentName(r) + ' 默认'),
-    ...(r?.agent === 'codex' ? [line('推理强度', r.codexEffort || '跟随 Codex 设置')] : []),
+    ...(r?.agent === 'codex' ? [line('推理强度', r.codexEffort || '跟随 Codex 设置'), line('速度', r.codexTier ? tierName(r.codexTier, codexData?.models.find(m => m.model === (r.model || codexData.model))?.tiers) : '跟随 Codex 设置')] : []),
     line('判定', r?.judge ? '先判定要不要回' : '直接回'),
     line('提示词', r?.prompt ? `模板「${r.template}」自己那段` : `模板「${r?.template || '?'}」没设（不加系统提示词）`),
   );
@@ -3271,7 +3786,17 @@ function echoRun() {
   else if (!chatId) e.appendChild(el('div', 'note', '没指定会话：用默认模板。上面换的项目只管这一次，不改模板。'));
   else if (!onIn(runMode, chatId)) e.appendChild(el('div', 'note', '这个会话没开自动回 —— 试跑照样能跑，但真消息不会触发。'));
 }
-$('btn-run').onclick = () => openRun();
+// 点标题回主界面：设置开着先关（有没保存的改动会问），再回全部作业
+$('brand').onclick = async (e) => {
+  e.preventDefault();
+  if (draft) { await closeSettings(); if (draft) return; }
+  if (!$('run').hidden) closeRun();
+  grp = ''; sel = pick([...jobs.values()]); renderAll();
+};
+withIco($('btn-cfg'), 'settings');
+withIco($('btn-setup'), 'compass');
+withIco($('run-close'), 'x', true);
+withIco($('c-go'), 'send');
 $('run-close').onclick = closeRun;
 const runRefresh = () => { setRunProj(runR($('r-chat').value)?.project || ''); echoRun(); };
 $('r-chat').addEventListener('change', runRefresh);
@@ -3287,7 +3812,7 @@ $('run-go').onclick = async () => {
   const d = await r.json();
   $('run-go').disabled = false;
   if (!r.ok) { $('run-stat').textContent = d.error || '起不来'; return; }
-  // 从设置里点的试跑：回主界面看进度（「试跑」按钮只在都保存了的时候能点，这里不会丢改动）
+  // 从设置里点的试跑：回主界面看进度（点之前已经存过，closeSettings 也会再存一遍）
   if (draft) await closeSettings();
   grp = body.chatId || grp; sel = d.id; closeRun(); renderAll();
 };
@@ -3306,7 +3831,7 @@ $('run-judge').onclick = async () => {
 document.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;   // 确认框自己管 Esc / 回车
   if (e.key === 'Escape') { if (!$('run').hidden) closeRun(); else if (!$('settings').hidden) closeSettings(); return; }
-  if ((e.metaKey || e.ctrlKey) && e.key === 's' && draft) { e.preventDefault(); if (!$('set-save').disabled) $('set-save').click(); return; }
+  if ((e.metaKey || e.ctrlKey) && e.key === 's' && draft) { e.preventDefault(); saveNow(); return; }
   if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) { e.preventDefault(); $('gsearch').focus(); }
 });
 $('gsearch').addEventListener('input', () => { gq = $('gsearch').value.trim().toLowerCase(); renderGroups(); });

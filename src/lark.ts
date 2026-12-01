@@ -284,9 +284,9 @@ export async function sendText(userId: string, text: string): Promise<void> {
   await cli(['im', '+messages-send', '--as', 'user', '--user-id', userId, '--text', text]);
 }
 
-/** 以我的身份给某人发一张卡片，返回消息 id。试跑发给我自己：发卡片、改卡片这条路真走一遍 */
-export async function sendCard(userId: string, card: unknown): Promise<string> {
-  const r = await cli(['im', '+messages-send', '--as', 'user', '--user-id', userId, '--msg-type', 'interactive', '--content', JSON.stringify(card)]);
+/** 给某人（`ou_…`）或某个会话（`oc_…`）新发一张卡片，返回消息 id。试跑发给我自己：发卡片、改卡片这条路真走一遍 */
+export async function sendCard(to: string, card: unknown, as: As = 'user'): Promise<string> {
+  const r = await cli(['im', '+messages-send', '--as', as, to.startsWith('oc_') ? '--chat-id' : '--user-id', to, '--msg-type', 'interactive', '--content', JSON.stringify(card)]);
   return r.data?.message_id;
 }
 

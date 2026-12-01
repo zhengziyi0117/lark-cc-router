@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildCard, summarize, thinkingCard, CardBuilder, CardStream, KitStream, titleFor, type CardInput, type Kit } from './card.ts';
+import { buildCard, splitTables, summarize, thinkingCard, CardBuilder, CardStream, KitStream, titleFor, type CardInput, type Kit } from './card.ts';
 import { Db } from './db.ts';
 import { Pool } from './store.ts';
 import { DatabaseSync } from 'node:sqlite';
@@ -490,4 +490,27 @@ test('流式卡片：收尾那帧写失败会重试（丢了卡片就永远停�
   await s.open();
   await s.finish('被叫停', false);
   assert.match(JSON.stringify(k.ops.at(-1)[1]), /已中断/);
+});
+
+test('一个 markdown 组件最多 4 张表（飞书超了整卡拒收）：第 5 张起改成代码块，内容不丢；代码块里的不算', () => {
+  const t = (k: number) => `| 列${k} | 值 |\n|---|---|\n| a${k} | 1 |`;
+  const md = ['```', '| 代码里 | 不算 |', '|---|---|', '```', ...[1, 2, 3, 4, 5, 6].map(t)].join('\n\n');
+  const out = splitTables(md);
+  assert.equal(out.length, 2, '代码块里那张不算：6 张表切成 4 + 2');
+  assert.equal(out.join('\n'), md, '只切不改，一个字不丢');
+  assert.match(out[0], /列4/);
+  assert.doesNotMatch(out[0], /列5/);
+  assert.match(out[1], /^\| 列5/);
+  assert.deepEqual(splitTables('没有表 | 只是竖线'), ['没有表 | 只是竖线']);
+  // 拼出来的整张卡片：正文拆成两个组件，第一个还是 body（流式打字靠它），过程面板里一样
+  const nine = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(t).join('\n\n');
+  const card: any = buildCard({ who: 'w', q: 'q', status: 'done', text: [1, 2, 3, 4, 5].map(t).join('\n\n'), process: nine, tools: 1 });
+  const ids = JSON.stringify(card).match(/"element_id":"\w+"/g);
+  assert.deepEqual(ids, ['"element_id":"body"', '"element_id":"body2"', '"element_id":"proc"', '"element_id":"proc2"', '"element_id":"proc3"']);
+  // 只放正文（定时任务）：原问题、过程不要，session 留着（终端里能 --resume）
+  const bare: any = buildCard({ who: 'w', q: '原问题', status: 'done', text: '结论', process: '过程', tools: 2, session: 's1', bare: true });
+  assert.deepEqual(bare.body.elements.map((e: any) => e.content), ['结论', "<font color='grey'>session s1</font>"]);
+  for (const m of JSON.stringify(card).match(/"content":"(?:[^"\\]|\\.)*"/g)!) {
+    assert.ok((m.match(/\|---\|---\|/g) ?? []).length <= 4, '每个组件最多 4 张表');
+  }
 });

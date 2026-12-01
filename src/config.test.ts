@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig, saveConfig, sanitizeConfig, projectFor, promptFor, argsFor, resolveChat, routingTemplates, claudeSettingsFor, migrate, isOn, scopeOf, apiEnv, sanitizeApis, sanitizeDecisionApi, publicDecisionApi } from './config.ts';
+import { loadConfig, saveConfig, sanitizeConfig, projectFor, promptFor, argsFor, resolveChat, routingTemplates, claudeSettingsFor, migrate, isOn, scopeOf, apiEnv, sanitizeApis, sanitizeDecisionApi, publicDecisionApi, sanitizeSchedules, sanitizeProxy } from './config.ts';
 
 const ME = 'ou_me';
 /** 解会话要的是一个入口眼里的配置（chats / defaultTemplate 摊在顶上）。这些测试测的都是 @我 那份 */
@@ -293,11 +293,11 @@ test('一个模板都不剩就兜一个空的 —— 不然会话没东西可绑
 test('Codex 模板能从 Web 保存并重新加载，未知沙箱值落回只读', () => {
   const path = tmp({ oc_a: '' });
   const cfg = loadConfig(path);
-  const next = sanitizeConfig({ templates: { 通用: { agent: 'codex', codexSandbox: 'workspace-write', model: 'team/gpt-5', codexEffort: 'high' },
+  const next = sanitizeConfig({ templates: { 通用: { agent: 'codex', codexSandbox: 'workspace-write', model: 'team/gpt-5', codexEffort: 'high', codexTier: 'priority' },
     错误: { agent: 'codex', codexSandbox: 'yolo' }, 全放开: { agent: 'codex', codexSandbox: 'danger-full-access' } } }, cfg);
   saveConfig(next, path);
   const r = resolveChat(loadUser(path), 'oc_a');
-  assert.deepEqual([r.agent, r.codexSandbox, r.model, r.codexEffort], ['codex', 'workspace-write', 'team/gpt-5', 'high']);
+  assert.deepEqual([r.agent, r.codexSandbox, r.model, r.codexEffort, r.codexTier], ['codex', 'workspace-write', 'team/gpt-5', 'high', 'priority']);
   assert.deepEqual(next.templates.错误, { agent: 'codex' });
   assert.equal(next.templates.全放开.codexSandbox, 'danger-full-access', '三档权限的「全放开」：显式选了才有');
 });
@@ -403,7 +403,7 @@ test('所有私聊 / 所有群：开了那一类就不看白名单；白名单�
 test('Google Decisions API 配置：密钥不下发页面、没传沿用已存、空串清掉、坏地址/模型名拒收', () => {
   const cur = { on: true, apiKey: 'secret-key', baseUrl: 'https://proxy.local' };
   const pub = publicDecisionApi(cur);
-  assert.deepEqual(pub, { on: true, baseUrl: 'https://proxy.local', model: '', hasKey: true });
+  assert.deepEqual(pub, { on: true, baseUrl: 'https://proxy.local', model: '', hasKey: true, llm: { format: '', baseUrl: '', model: '', hasToken: false } });
   assert.ok(!JSON.stringify(pub).includes('secret-key'));
 
   assert.deepEqual(sanitizeDecisionApi({ on: true, baseUrl: 'https://proxy.local/' }, cur),
@@ -413,9 +413,43 @@ test('Google Decisions API 配置：密钥不下发页面、没传沿用已存�
   assert.ok(sanitizeDecisionApi({ on: true, baseUrl: 'ftp://bad' }, cur).error);
   assert.ok(sanitizeDecisionApi({ on: true, model: 'bad model' }, cur).error);
 
+  // 自己填的大模型接口：令牌不下发、没传沿用；填了地址得有模型；地址空 = 用 API 来源，整块不存
+  const withLlm = { llm: { format: 'openai' as const, baseUrl: 'https://llm.local/v1', model: 'qwen-max', token: 'tok' } };
+  assert.equal(publicDecisionApi(withLlm).llm.hasToken, true);
+  assert.ok(!JSON.stringify(publicDecisionApi(withLlm)).includes('tok'));
+  assert.deepEqual(sanitizeDecisionApi({ llm: { format: 'openai', baseUrl: 'https://llm.local/v1/', model: 'qwen-max' } }, withLlm),
+    { decisionApi: withLlm });
+  assert.ok(sanitizeDecisionApi({ llm: { baseUrl: 'https://llm.local' } }).error);
+  assert.deepEqual(sanitizeDecisionApi({ llm: { baseUrl: '', model: '' } }), { decisionApi: undefined });
+  assert.deepEqual(sanitizeDecisionApi({ llm: { baseUrl: '', model: 'qwen-max' } }, withLlm), { decisionApi: { llm: { model: 'qwen-max', token: 'tok' } } }, '换回 API 来源：模型令牌留着');
+
   const p = tmp({ oc_a: '' });
   saveConfig({ decisionApi: { on: true, apiKey: 'k1' } }, p);
   assert.deepEqual(loadConfig(p).decisionApi, { on: true, apiKey: 'k1' });
   saveConfig({ decisionApi: undefined }, p);
   assert.equal('decisionApi' in JSON.parse(readFileSync(p, 'utf8')), false, '清空后从文件里删掉键');
+});
+
+test('定时任务表：好的原样收（多余空白收掉），名字空 / 重、cron 坏、发到的不是群、没写要干什么都报出来', () => {
+  const ok = sanitizeSchedules([{ name: ' 巡检 ', on: true, cron: '0  9 * * 1-5', template: 't', prompt: '看告警', chatId: 'oc_1', mode: 'bot', junk: 1 }]);
+  assert.deepEqual(ok, { schedules: [{ name: '巡检', on: true, cron: '0 9 * * 1-5', template: 't', prompt: '看告警', chatId: 'oc_1', mode: 'bot' }], errors: [] });
+  assert.deepEqual(sanitizeSchedules([{ name: 'x', cron: '* * * * *', prompt: 'p', mode: 'user', template: 't' }]).schedules[0], { name: 'x', on: false, cron: '* * * * *', template: 't', prompt: 'p' }, '默认值不落盘');
+  const bad = sanitizeSchedules([
+    { name: '', cron: '* * * * *', prompt: 'x', template: 't' },
+    { name: 'a', cron: '* * * * *', prompt: 'x', template: 't' }, { name: 'a', cron: '* * * * *', prompt: 'x', template: 't' },
+    { name: 'b', cron: '61 * * * *', prompt: 'x', template: 't' },
+    { name: 'c', cron: '* * * * *', prompt: 'x', template: 't', chatId: 'ou_someone' },
+    { name: 'd', cron: '* * * * *', prompt: '', template: 't' },
+    { name: 'e', cron: '* * * * *', prompt: 'x' },
+  ]);
+  assert.equal(bad.errors.length, 6, bad.errors.join('\n'));
+  assert.equal(sanitizeSchedules('不是数组').schedules.length, 0);
+});
+
+test('代理配置：例外里误填的 http://主机:端口 去掉协议头；坏地址、socks 拒收', () => {
+  assert.deepEqual(sanitizeProxy({ mode: 'system', noProxy: 'http://127.0.0.1:3128/, .corp.example ,10.0.0.0/8' }),
+    { proxy: { mode: 'system', noProxy: '127.0.0.1:3128,.corp.example,10.0.0.0/8' } });
+  assert.deepEqual(sanitizeProxy({ mode: 'bogus' }), { proxy: { mode: 'env' } });
+  assert.ok(sanitizeProxy({ mode: 'manual', url: 'socks5://h:1' }).error);
+  assert.ok(sanitizeProxy({ mode: 'manual', url: 'not a url' }).error);
 });

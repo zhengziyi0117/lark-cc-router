@@ -60,7 +60,7 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
       default: return reply({});
     }
   }));
-  const codex = { sandbox: 'read-only' as const, model: 'router-model', effort: 'high', images: ['/a b.png'] };
+  const codex = { sandbox: 'read-only' as const, model: 'router-model', effort: 'high', tier: 'priority', images: ['/a b.png'] };
   const o = { project: dir, systemPrompt: '模板要求\n"引用"', prompt: '查一下', claudeArgs: [], codex };
   const events: AgentEvent[] = [];
   const partial = Promise.withResolvers<void>();
@@ -91,8 +91,8 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
   assert.equal((await resumed).sessionId, result.sessionId);
   await t.test('设置页只公开名称和开关，并按打开页面时的版本修改已知配置项', async () => {
     const s = await codexSettings();
-    assert.deepEqual(s, { file: '/config.toml', version: 'v1', connection: endpoint, model: 'm', effort: '',
-      models: ['m','second'].map((model, i) => ({ model, label: '模型', isDefault: !i, defaultEffort: 'medium', efforts: ['medium','high'] })),
+    assert.deepEqual(s, { file: '/config.toml', version: 'v1', connection: endpoint, model: 'm', effort: '', tier: '',
+      models: ['m','second'].map((model, i) => ({ model, label: '模型', isDefault: !i, defaultEffort: 'medium', efforts: ['medium','high'], tiers: [] })),
       mcp: [{ name: 'local', enabled: true }], plugins: [{ name: 'review@team.local', enabled: false }] });
     await assert.rejects(updateCodexSettings({ version: 'old', kind: 'plugins', name: 'review@team.local', value: true }), /已变化/);
     await assert.rejects(updateCodexSettings({ version: s.version, kind: 'plugins', name: 'unknown', value: true }), /无效/);
@@ -110,14 +110,14 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
   assert.deepEqual(params('thread/resume')[0], { ...options, threadId: resume.resume, sandbox: 'workspace-write', excludeTurns: true });
   assert.deepEqual(params('turn/start')[0].input, [{ type: 'text', text: o.prompt }, { type: 'localImage', path: '/a b.png' }]);
   assert.deepEqual(params('turn/steer')[0].input, [{ type: 'text', text: '再看一下' }, { type: 'localImage', path: '/b.png' }]);
-  assert.ok(params('turn/start').every(p => p.effort === 'high'));
+  assert.ok(params('turn/start').every(p => p.effort === 'high' && p.serviceTier === 'priority'));
   assert.deepEqual(params('turn/start').map(p => p.sandboxPolicy.type), ['readOnly', 'readOnly', 'workspaceWrite', 'workspaceWrite']);
   const inherited = Promise.withResolvers<Steer>();
-  const follow = runAgent({ ...o, codex: { ...resume, model: '', effort: undefined }, onSteerReady: inherited.resolve });
+  const follow = runAgent({ ...o, codex: { ...resume, model: '', effort: undefined, tier: undefined }, onSteerReady: inherited.resolve });
   await (await inherited.promise)('跟随默认值', []);
   assert.ok((await follow).ok);
   const last = params('turn/start').at(-1);
-  assert.deepEqual([last.model, last.effort], ['m', 'medium']);
+  assert.deepEqual([last.model, last.effort, last.serviceTier], ['m', 'medium', 'default'], '恢复线程时速度档也重新跟随配置，不沿用上次的');
   configEffort = 'ultra';
   const changed = Promise.withResolvers<Steer>();
   const overridden = runAgent({ ...o, codex: { ...codex, model: 'second', effort: undefined }, onSteerReady: changed.resolve });

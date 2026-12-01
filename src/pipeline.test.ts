@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   apiHealth,
   anchorOf, claudeArgsFor, drain, stopJob, imageKeys, investigate, isForMe, isSkip, shouldOpenThread, sinceFor, onBotMessage, rerunMessage, closeOrphans,
-  type Deps,
+  runSchedule, NOTIFY_CRITERIA, type Deps,
 } from './pipeline.ts';
 import { readFileSync, statSync, existsSync } from 'node:fs';
 import type { Message } from './lark.ts';
@@ -148,6 +148,7 @@ function fake(script: (o: RunOptions, n: number) => Promise<RunResult>) {
     threadIdOf: async () => undefined,
     downloadImage: async (_id, key, out) => `${out}.jpg`,
     sendText: async (_to, text) => { dms.push(text); },
+    sendCard: async (to) => { replies.push(to); return `card-${to}`; },
     getMessage: async (id) => msg({ message_id: id, sender: { id: 'ou_x', name: '张三', sender_type: 'user' } }),
     judge: async () => { judged++; return verdict; },
     kit: {
@@ -509,6 +510,72 @@ test('开了 Google Decisions API：优先走它（纯订阅也能判，多维�
   assert.match(db.get('om_jdec2')?.reason ?? '', /网关兜底/);
 });
 
+
+/* ---------- 定时任务 ---------- */
+
+const settled = async (db: Db, id: string) => { while (db.get(id)?.status === 'running') await tick(); return db.get(id)!; };
+
+test('定时任务：跑完判定，没问题不发卡片、后台留记录；有问题发进它的会话；上一次没跑完不叠着跑', async () => {
+  const f = fake(async (o) => { emit(o, { kind: 'init', sessionId: 'cs1' }, { kind: 'text', text: '全部正常' }); return { text: '全部正常', ok: true }; });
+  let asked: unknown[] = [];
+  f.deps.judge = async (...a) => { asked = a; return { decision: 'skip', reason: '一切正常' }; };
+  const cfg = withJudge(fullCfg('oc_x'));
+  const db = tmpDb();
+
+  const id1 = runSchedule(cfg, new Pool(3), db, { name: '巡检', on: true, cron: '* * * * *', template: 't', prompt: '看下告警' }, f.deps)!;
+  const r1 = await settled(db, id1);
+  assert.equal(r1.status, 'skipped');
+  assert.match(r1.reason ?? '', /^不用发：一切正常/);
+  assert.deepEqual(f.replies, [], '判了不用发：一张卡片都不发');
+  assert.match(String(asked[2]), /任务：看下告警[\s\S]*全部正常/, '判的是任务 + 跑出来的结论');
+  assert.deepEqual(asked[4], NOTIFY_CRITERIA, '选项换成「要不要发」');
+  assert.equal(f.calls[0].project, tmpdir(), '项目跟着任务选的模板走');
+
+  f.deps.judge = async () => ({ decision: 'answer', reason: '磁盘快满了' });
+  let release!: () => void, proj = '';
+  let sent = '';
+  f.deps.sendCard = async (to, card) => { f.replies.push(to); sent = JSON.stringify(card); return 'card-x'; };
+  f.deps.runAgent = (o) => new Promise((r) => {
+    proj = o.project; release = () => r({ text: '磁盘 95%', ok: true });
+    emit(o, { kind: 'tool', name: 'Bash', input: { command: 'df -h' } } as any); emit(o, { kind: 'text', text: '磁盘 95%' });
+  });
+  const id2 = runSchedule(cfg, new Pool(3), db, { name: '磁盘', on: true, cron: '* * * * *', template: 't', prompt: '看磁盘', chatId: 'oc_grp', mode: 'bot' }, f.deps)!;
+  await tick();
+  assert.equal(runSchedule(cfg, new Pool(3), db, { name: '磁盘', on: true, cron: '* * * * *', template: 't', prompt: '看磁盘' }, f.deps), undefined, '上一次还在跑');
+  release();
+  const r2 = await settled(db, id2);
+  assert.equal(r2.status, 'done');
+  assert.deepEqual(f.replies, ['oc_grp'], '发进它所属的会话');
+  assert.equal(f.updates(), 0, '跑完一次发最终那张，不先开「处理中」再刷');
+  assert.match(sent, /磁盘 95%/);
+  assert.doesNotMatch(sent, /过程|df -h|看磁盘/, '定时任务的卡片只有正文：不带过程，也不带任务原文');
+  assert.equal(proj, tmpdir());
+
+  // 模板被删了：不悄悄换成默认模板跑，报出来（失败卡片照发）
+  const id3 = runSchedule(cfg, new Pool(3), db, { name: '没模板', on: true, cron: '* * * * *', template: '删了', prompt: 'x' }, f.deps)!;
+  const r3 = await settled(db, id3);
+  assert.equal(r3.status, 'failed');
+  assert.match(r3.error ?? '', /模板「删了」没了/);
+});
+
+test('定时任务单独指定了模板：在它的卡片上追问也用那个模板，接得上那次 session', async () => {
+  const f = fake(async (o) => { emit(o, { kind: 'init', sessionId: 'cs9' }, { kind: 'text', text: '有异常' }); return { text: '有异常', ok: true, sessionId: 'cs9' }; });
+  const cfg = fullCfg('oc_t');
+  const other = mkdtempSync(join(tmpdir(), 'lcr-tpl-'));
+  cfg.templates.巡检 = { project: other };
+  const db = tmpDb();
+  const id = runSchedule(cfg, new Pool(3), db, { name: '指定模板', on: true, cron: '* * * * *', prompt: '巡检', chatId: 'oc_t', template: '巡检' }, f.deps)!;
+  await settled(db, id);
+  assert.equal(f.calls[0].project, other);
+  // 会话自己绑的是 t（项目 tmpdir）。卡片是直接发在群里的，有人在它底下开话题追问：话题 id 是新的，引用指着那张卡片
+  f.deps.threadIdOf = async () => 'omt_new';
+  await investigate({ ...cfg, ...cfg.user }, new Pool(3), db, msg({ message_id: 'om_tf', chat_id: 'oc_t', thread_id: 'omt_new', reply_to: 'card-oc_t' }), f.deps);
+  assert.equal(f.calls[1].project, other, '追问用定时任务那个模板，不是会话现在绑的');
+  assert.equal(resumeOf(f.calls[1]), 'cs9', '话题是新开的也接得上：按引用找回那次 session');
+  // 话题里再问（只带话题 id）：上一问的回复把这个话题记下了
+  await investigate({ ...cfg, ...cfg.user }, new Pool(3), db, msg({ message_id: 'om_tf2', chat_id: 'oc_t', thread_id: 'omt_new' }), f.deps);
+  assert.equal(resumeOf(f.calls[2]), 'cs9', '话题里接着问');
+});
 
 /* ---------- 多个 API 来源：按顺序用，出问题换下一个 ---------- */
 

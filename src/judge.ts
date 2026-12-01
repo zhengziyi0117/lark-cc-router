@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { claudeDir } from './bins.ts';
 import { resolve } from 'node:path';
-import { DECISION_API_BASE, DECISION_API_MODEL, JUDGE_MODEL, tierEnv, type Api, type DecisionApi } from './config.ts';
+import { DECISION_API_BASE, DECISION_API_MODEL, JUDGE_MODEL, tierEnv, type Api, type DecisionApi, type JudgeLlm } from './config.ts';
 
 /**
  * 「这条 @我 要不要回」的判定 —— 在全权限 CC 起来**之前**，直接调一次模型 API。
@@ -65,7 +65,10 @@ export const DEFAULT_JUDGE_PROMPT = `你在帮我（下面称"我"）筛飞书�
 - "停止处理" → stop`;
 
 /** 输出格式是代码里写死的，不放进可编辑的提示词 —— 改提示词的人不该能把解析弄坏 */
-const FORMAT = `只输出一行 JSON，不要别的：{"decision":"answer|skip|ask_me|stop","reason":"一句话中文理由"}`;
+const format = (keys: readonly string[]) => `只输出一行 JSON，不要别的：{"decision":"${keys.join('|')}","reason":"一句话中文理由"}`;
+
+/** 判定的选项：Decision 的子集 → 什么时候选它。不传 = 判消息那四个（定义写在判定提示词里） */
+export type Criteria = Partial<Record<Decision, string>>;
 
 export interface JudgeInput {
   /** 我在飞书里叫什么（从 mentions 里认出来的），给模型认"@我" */
@@ -108,13 +111,18 @@ function claudeVar(): (k: string) => string {
   return (k) => process.env[k] || env[k] || '';
 }
 
+/** 判定打的一个接口。没 format = Anthropic Messages */
+export interface Gw { baseUrl: string; token?: string; format?: 'openai' }
+
 /**
- * 判定打哪、用哪个模型，按顺序试。订阅不能直接调 API（令牌只认 Claude Code），只走网关；模型是 haiku 那档在这个网关上的名字。
+ * 判定打哪、用哪个模型，按顺序试。自己填了接口（判定页）就只打它。
+ * 否则走 API 来源：订阅不能直接调 API（令牌只认 Claude Code），只走网关；模型是 haiku 那档在这个网关上的名字。
  * 一个网关都没有就跟 claude 自己的配置走（见 credentials）；那边也没令牌 = 判不了，返回空 —— 别每条都白打一次 401
  */
-export function judgeTargets(apis: Api[]): { api?: Api; model: string }[] {
+export function judgeTargets(apis: Api[], llm?: JudgeLlm): { name?: string; gw?: Gw; model: string }[] {
+  if (llm?.baseUrl && llm.model) return [{ name: '自己填的接口', gw: { baseUrl: llm.baseUrl, token: llm.token, format: llm.format }, model: llm.model }];
   const gws = apis.filter((a) => a.kind === 'gateway');
-  if (gws.length) return gws.map((api) => ({ api, model: api.models?.haiku || JUDGE_MODEL }));
+  if (gws.length) return gws.map((a) => ({ name: `「${a.name}」`, gw: { baseUrl: a.baseUrl!, token: a.token }, model: a.models?.haiku || JUDGE_MODEL }));
   const get = claudeVar();
   if (!get('ANTHROPIC_AUTH_TOKEN') && !get('ANTHROPIC_API_KEY')) return [];
   return [{ model: get(tierEnv('haiku')) || JUDGE_MODEL }];
@@ -264,8 +272,11 @@ export async function pingDecisionApi(target: { apiKey: string; baseUrl?: string
   }
 }
 
-/** 调一次 Google Gemini Decisions API 多维判定（单次请求并发评估 4 题，0 output tokens）。失败一律抛 —— 调用方决定回退 */
-export async function callDecisionApi(prompt: string, input: string, target: { apiKey: string; baseUrl?: string; model?: string }): Promise<Verdict> {
+/**
+ * 调一次 Google Gemini Decisions API 多维判定（单次请求并发评估 4 题，0 output tokens）。失败一律抛 —— 调用方决定回退。
+ * 传了 criteria（比如定时任务「要不要发」）就只问那一道单选，注入 / 查代码 / 紧急度是判消息才要的
+ */
+export async function callDecisionApi(prompt: string, input: string, target: { apiKey: string; baseUrl?: string; model?: string }, criteria?: Criteria): Promise<Verdict> {
   const base = (target.baseUrl || DECISION_API_BASE).replace(/\/+$/, '');
   const model = target.model || DECISION_API_MODEL;
   const r = await fetch(`${base}/v1beta/decisions`, {
@@ -275,7 +286,7 @@ export async function callDecisionApi(prompt: string, input: string, target: { a
     body: JSON.stringify({
       model,
       input,
-      questions: {
+      questions: criteria ? { decision: { type: 'choice', instructions: prompt.trim(), criteria } } : {
         decision: {
           type: 'choice',
           instructions: prompt.trim(),
@@ -304,8 +315,19 @@ export async function callDecisionApi(prompt: string, input: string, target: { a
   return v;
 }
 
-/** 调一次判定。网络 / 解析失败一律抛 —— 调用方决定怎么兜底 */
-export async function callJudge(model: string, prompt: string, input: string, gw?: { baseUrl: string; token?: string }): Promise<Verdict> {
+/** 直接调一次模型拿正文（Anthropic Messages 或 OpenAI 兼容的 chat/completions）。网络 / 状态码不对一律抛 */
+async function complete(model: string, system: string, input: string, gw?: Gw): Promise<string> {
+  if (gw?.format === 'openai') {
+    const r = await fetch(`${gw.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(gw.token && { authorization: `Bearer ${gw.token}` }) },
+      signal: AbortSignal.timeout(30_000),
+      body: JSON.stringify({ model, max_tokens: 1024, temperature: 0, messages: [{ role: 'system', content: system }, { role: 'user', content: input }] }),
+    });
+    const j: any = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(`模型接口 ${r.status}: ${JSON.stringify(j.error ?? j).slice(0, 200)}`);
+    return j.choices?.[0]?.message?.content ?? '';
+  }
   const { base, headers } = credentials(gw);
   const r = await fetch(`${base}/v1/messages`, {
     method: 'POST',
@@ -316,14 +338,21 @@ export async function callJudge(model: string, prompt: string, input: string, gw
       // 留够余量：有的网关模型会先吐一段 thinking 再给正文
       max_tokens: 1024,
       temperature: 0,
-      system: `${prompt.trim()}\n\n${FORMAT}`,
+      system,
       messages: [{ role: 'user', content: input }],
     }),
   });
   const j: any = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(`判定接口 ${r.status}: ${JSON.stringify(j.error ?? j).slice(0, 200)}`);
-  const text = (j.content ?? []).filter((b: any) => b.type === 'text').map((b: any) => b.text).join('');
+  if (!r.ok) throw new Error(`模型接口 ${r.status}: ${JSON.stringify(j.error ?? j).slice(0, 200)}`);
+  return (j.content ?? []).filter((b: any) => b.type === 'text').map((b: any) => b.text).join('');
+}
+
+/** 调一次判定。网络 / 解析失败一律抛 —— 调用方决定怎么兜底。传了 criteria 就把选项写进系统提示词，只认这几个 */
+export async function callJudge(model: string, prompt: string, input: string, gw?: Gw, criteria?: Criteria): Promise<Verdict> {
+  const keys = criteria ? Object.keys(criteria) : DECISIONS;
+  const options = criteria ? `\n\n选项：\n${Object.entries(criteria).map(([k, v]) => `- ${k}：${v}`).join('\n')}` : '';
+  const text = await complete(model, `${prompt.trim()}${options}\n\n${format(keys)}`, input, gw);
   const v = parseVerdict(text);
-  if (!v) throw new Error(`判定结果认不出来: ${text.slice(0, 200)}`);
+  if (!v || !keys.includes(v.decision)) throw new Error(`判定结果认不出来: ${text.slice(0, 200)}`);
   return v;
 }

@@ -34,9 +34,13 @@ export interface Job {
   sendError?: string;
   /** 网页上接着问、卡片回到了飞书原消息底下（不是发给我自己） */
   reply?: boolean;
+  /** 定时任务跑的：任务名（这时 test 也是 true —— 不是群消息，没有原会话可回） */
+  cron?: string;
   /** 用量（token）。实时作业页面从事件里自己算；重启后的历史作业只剩库里这两个数 */
   ctx?: number;
   out?: number;
+  /** 失败的在 web UI 上看过了（见 Db.see） */
+  seen?: boolean;
 }
 
 export type Msg =
@@ -72,7 +76,7 @@ export function snapshot(): Job[] {
 }
 
 /** session 接着问的时候一开始就知道（页面按 session 把同一串追问聚在一起），新开的等 init 事件 */
-export function startJob(o: Pick<Job, 'id' | 'chatId' | 'who' | 'q' | 'project' | 'test' | 'mode' | 'session' | 'reply'>): Job {
+export function startJob(o: Pick<Job, 'id' | 'chatId' | 'who' | 'q' | 'project' | 'test' | 'mode' | 'session' | 'reply' | 'cron'>): Job {
   const job: Job = { ...o, status: 'running', events: [], startedAt: Date.now() };
   jobs.set(job.id, job);
   while (jobs.size > MAX_JOBS) jobs.delete(jobs.keys().next().value!);
@@ -113,6 +117,14 @@ export function markPosted(id: string): void {
   const job = jobs.get(id);
   if (!job || job.posted) return;
   job.posted = true;
+  emitJob(job);
+}
+
+/** 失败的看过了：开着的几个页面一起把红色计数减掉 */
+export function markSeen(id: string): void {
+  const job = jobs.get(id);
+  if (!job || job.seen) return;
+  job.seen = true;
   emitJob(job);
 }
 

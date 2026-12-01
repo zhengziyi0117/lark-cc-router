@@ -72,6 +72,8 @@ src/pipeline.ts  主流程：搜 @我（游标 + 重叠窗口）、机器人消�
 src/lark.ts      lark-cli 封装，所有飞书调用都从这里走（execFile 传数组，不经 shell）
 src/agent.ts     跑 claude -p，解析 stream-json，吐归一化的 AgentEvent
 src/judge.ts     要不要回的判定：默认提示词、直接调模型 API、解析
+src/cron.ts      五段 cron 解析 + 接下来几次（定时任务，见 config.md#定时任务）
+src/proxy.ts     代理：跟环境变量 / 系统代理 / 手填 / 不走，装进子进程环境和本进程的 fetch（见 config.md#代理）
 src/card.ts      卡片 JSON 组装；CardBuilder（事件 → 卡片内容）；CardStream / KitStream（懒开、节流、收尾）
 src/config.ts    配置加载、会话 → 模板（resolveChat）、老格式迁移、保存前的校验
 src/db.ts        node:sqlite：去重 + 历史、锚点 → session、搜索游标、杂项键值
@@ -91,7 +93,7 @@ tools/preview.mjs  拿真页面 + 假数据生成静态预览页，调样式用
 
 | 表 | 内容 |
 |---|---|
-| `handled` | 处理过的消息：去重的唯一依据，同时是 web UI 的历史（状态、答案、错误、session、判定理由） |
+| `handled` | 处理过的消息：去重的唯一依据，同时是 web UI 的历史（状态、答案、错误、session、判定理由）。`seen_at`：失败的在 web UI 上点开看过的时间 —— 看过就不算进左栏红色计数、不进「失败没看」筛选（没再重跑的一般就是不用管）；试跑不落库，看过只记内存 |
 | `threads` | 锚点 → session。锚点是群话题 id，或我发出去的那张卡片的 message_id |
 | `meta` | 搜索游标 `cursor`；健康基线 `health:<模板>:<项目>`；话题水位 `seen:<session>` |
 
