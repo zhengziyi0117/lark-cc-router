@@ -48,7 +48,12 @@ test('实际生效：档位在每个来源上叫什么、高级参数跟正式�
   const b = explainTemplate({ ...cfg, apis: [cfg.apis[1]] }, { project: tmpdir(), judge: '判' });
   assert.equal(v(b, '判定')[0].bad, true, '只有订阅：判定打不到');
   assert.equal(v(explainTemplate(cfg, {}), '项目')[0].bad, true, '没选项目');
-  assert.match(v(explainTemplate(cfg, { agent: 'codex', project: tmpdir() }), '执行器')[0].v, /不走「API 来源」/);
+  const codex = explainTemplate(cfg, { agent: 'codex', project: tmpdir() });
+  assert.match(v(codex, '执行器')[0].v, /不走「API 来源」/);
+  assert.equal(v(codex, 'MCP')[0].bad, true);
+  const writable = explainTemplate(cfg, { agent: 'codex', project: tmpdir(), codexSandbox: 'workspace-write' });
+  assert.match(v(writable, '审批')[0].v, /Approve for me/);
+  assert.equal(v(writable, 'MCP').length, 0);
 });
 
 test('设置里存 API 来源：改名按 from 认（令牌找回来、模板跟着改），坏的整份不收；没传就不动', () => {

@@ -68,7 +68,7 @@ class AppServer {
       try { m = JSON.parse(raw.toString()); } catch { return; }
       if (m?.method && m.id != null) {
         if (m.params?.threadId && !this.busy.has(m.params.threadId)) return;
-        // 飞书后台没有交互式授权人。显式拒绝审批，未知的服务端请求也必须回包。
+        // 自动审核由 App Server 处理。飞书后台无人审批，仍发给客户端的请求不能代批。
         const approval = ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(m.method);
         this.send(approval ? { id: m.id, result: { decision: 'decline' } }
           : { id: m.id, error: { code: -32601, message: 'Unsupported client request: ' + m.method } });
@@ -262,7 +262,10 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
       }
       o.signal?.throwIfAborted();
     }
-    const options = { cwd, approvalPolicy: 'never', sandbox: opts.sandbox,
+    const approval = opts.sandbox === 'workspace-write'
+      ? { approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' }
+      : { approvalPolicy: 'never' };
+    const options = { cwd, ...approval, sandbox: opts.sandbox,
       ...(model && { model }), ...(o.systemPrompt.trim() && { developerInstructions: o.systemPrompt }) };
     if (thread) {
       if (client.busy.has(thread)) throw new Error('这个 Codex 线程正在运行');
@@ -276,7 +279,7 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
     o.signal?.throwIfAborted();
     client.events.on('thread:' + thread, notify).on('closed', closed);
     const start = await client.call('turn/start', { threadId: thread, input: input(o.prompt, opts.images), ...(model && { model }), ...(effort && { effort }),
-      ...(tier && { serviceTier: tier }), approvalPolicy: 'never', sandboxPolicy: { type: SANDBOX_POLICY[opts.sandbox] } });
+      ...(tier && { serviceTier: tier }), ...approval, sandboxPolicy: { type: SANDBOX_POLICY[opts.sandbox] } });
     turn = start.turn.id;
     o.onSteerReady?.(async (prompt, images) => {
       if (ended || o.signal?.aborted) return false;

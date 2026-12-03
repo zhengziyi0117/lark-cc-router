@@ -617,8 +617,8 @@ export function explainTemplate(cfg: Config, draft: unknown): Line[] {
   if (r.agent === 'codex') {
     add('执行器', 'Codex：用本机 Codex 自己的登录、模型和 MCP，不走「API 来源」');
     add('权限', `${PERM_CN[r.codexSandbox]}（${r.codexSandbox} 沙箱）`);
-    // 实测：这两档下 Codex 调 MCP 要人批准，后台没人批（approvalPolicy 固定 never），全被拒 —— 跑出来只会说「没权限」
-    if (r.codexSandbox !== 'danger-full-access') add('MCP', 'Codex 在这一档调 MCP 要人批准，后台没人能批，会全被拒（查库、日志、监控都用不了）。要用 MCP 得选「全放开」', true);
+    if (r.codexSandbox === 'workspace-write') add('审批', '启用 Approve for me，需要审批的 MCP 调用和 Shell 命令由 Codex 自动审核，通过后执行');
+    if (r.codexSandbox === 'read-only') add('MCP', '需要审批的调用会被拒绝。选「可改」可交给 Codex 自动审核', true);
     add('模型', (r.model || '跟随 Codex 设置') + (r.codexEffort ? ` · 推理强度 ${r.codexEffort}` : '')
       + ` · 速度 ${r.codexTier ? TIER_CN[r.codexTier] ?? r.codexTier : '跟随 Codex 设置'}`);
   } else {

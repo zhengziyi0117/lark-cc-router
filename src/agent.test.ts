@@ -71,7 +71,7 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
     events.push(e);
     if (e.kind === 'text' && e.partial) partial.resolve();
   } });
-  const b = runAgent({ ...o, signal: ac.signal, onSteerReady: otherReady.resolve });
+  const b = runAgent({ ...o, codex: { ...codex, sandbox: 'danger-full-access' }, signal: ac.signal, onSteerReady: otherReady.resolve });
   await Promise.all([partial.promise, otherReady.promise]);
   ac.abort();
   assert.equal((await b).ok, false);
@@ -107,11 +107,16 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
   assert.equal(params('initialized').length, 2);
   const options = { cwd: dir, approvalPolicy: 'never', sandbox: 'read-only', model: codex.model, developerInstructions: o.systemPrompt };
   assert.deepEqual(params('thread/start')[0], options);
-  assert.deepEqual(params('thread/resume')[0], { ...options, threadId: resume.resume, sandbox: 'workspace-write', excludeTurns: true });
+  const autoReview = { approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' };
+  assert.deepEqual(params('thread/start')[1], { ...options, sandbox: 'danger-full-access' });
+  assert.deepEqual(params('thread/resume')[0], { ...options, ...autoReview, threadId: resume.resume, sandbox: 'workspace-write', excludeTurns: true });
   assert.deepEqual(params('turn/start')[0].input, [{ type: 'text', text: o.prompt }, { type: 'localImage', path: '/a b.png' }]);
   assert.deepEqual(params('turn/steer')[0].input, [{ type: 'text', text: '再看一下' }, { type: 'localImage', path: '/b.png' }]);
   assert.ok(params('turn/start').every(p => p.effort === 'high' && p.serviceTier === 'priority'));
-  assert.deepEqual(params('turn/start').map(p => p.sandboxPolicy.type), ['readOnly', 'readOnly', 'workspaceWrite', 'workspaceWrite']);
+  assert.deepEqual(params('turn/start').map(p => [p.sandboxPolicy.type, p.approvalPolicy, p.approvalsReviewer]), [
+    ['readOnly', 'never', undefined], ['dangerFullAccess', 'never', undefined],
+    ['workspaceWrite', 'on-request', 'auto_review'], ['workspaceWrite', 'on-request', 'auto_review'],
+  ]);
   const inherited = Promise.withResolvers<Steer>();
   const follow = runAgent({ ...o, codex: { ...resume, model: '', effort: undefined, tier: undefined }, onSteerReady: inherited.resolve });
   await (await inherited.promise)('跟随默认值', []);
@@ -120,9 +125,10 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
   assert.deepEqual([last.model, last.effort, last.serviceTier], ['m', 'medium', 'default'], '恢复线程时速度档也重新跟随配置，不沿用上次的');
   configEffort = 'ultra';
   const changed = Promise.withResolvers<Steer>();
-  const overridden = runAgent({ ...o, codex: { ...codex, model: 'second', effort: undefined }, onSteerReady: changed.resolve });
+  const overridden = runAgent({ ...o, codex: { ...codex, sandbox: 'workspace-write', model: 'second', effort: undefined }, onSteerReady: changed.resolve });
   await (await changed.promise)('另选模型', []);
   assert.ok((await overridden).ok);
+  assert.deepEqual(params('thread/start').at(-1), { ...options, ...autoReview, sandbox: 'workspace-write', model: 'second' });
   assert.equal(params('turn/start').at(-1).effort, 'medium', '全局强度超出模板模型的档位时采用模型默认值');
 });
 

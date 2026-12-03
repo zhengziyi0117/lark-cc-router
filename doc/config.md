@@ -29,7 +29,7 @@ user / bot        =  入口：开没开、默认模板、会话 → 模板、所
 | `project` | 这个模板的会话**不处理**（记一条「模板没配项目」） | 执行器的工作目录。`~/` 展开成家目录，相对路径按配置目录算 |
 | `agent` | `claude` | 选择 `claude` 或 `codex`。两个飞书入口和试跑都按模板选取 |
 | `model` | 执行器自己的默认 | Claude：档位 `opus` / `sonnet` / `haiku`（各来源上叫什么见下面 API 来源的 `models`），或完整模型名（原样发给每个来源）。Codex：App Server 的 `model` 参数 |
-| `codexSandbox` | `read-only` | Codex 的 Shell 沙箱：`read-only` / `workspace-write` / `danger-full-access`。首问和续问都显式指定 |
+| `codexSandbox` | `read-only` | Codex 的 Shell 沙箱。`workspace-write`（可改）使用原生 Approve for me（`on-request` + `auto_review`），需要审批的 MCP 调用和 Shell 命令经 Codex 审核通过后执行。`read-only` 和 `danger-full-access` 使用 `never`。首问和续问都按模板设置 |
 | `codexEffort` | 跟随 Codex | 模板的推理强度，可选档位来自 App Server 的 `model/list`，随所选模型变化 |
 | `permissionMode` | `auto` | `plan` = 只读；`auto`；`bypassPermissions` = 全放开。这是安全边界，不是建议 |
 
@@ -122,7 +122,7 @@ Codex App Server 使用本机 Codex CLI 的登录、模型来源和 MCP 配置�
 | `prompt` | 让它干什么 |
 | `chatId` | 属于哪个会话、卡片发到哪（群和私聊都是 `oc_…`）。不填 = 发给我自己 |
 | `mode` | 谁来发。不填 = 我本人（记 `history.db`）；`bot` = 机器人（得在那个群里，记 `bot.db`）。群里在那张卡片的话题里 @我 / @机器人 追问，能接上这次的 session |
-| `template` | 用哪个模板跑，**必选**（巡检跟回消息要的执行器 / 权限 / 提示词往往不一样）。新建时预填这个会话现在用的。后来被删了就报错不跑，不悄悄换成别的。在它跑出来的卡片上追问（飞书话题里、网页上接着问）也用它（记在 `meta` 的 `tpl:<session>`）。Codex 模板没「全放开」的话 MCP 调用会被拒（审批固定 never），编辑框里会标红 |
+| `template` | 用哪个模板跑，**必选**（巡检跟回消息要的执行器 / 权限 / 提示词往往不一样）。新建时预填这个会话现在用的。后来被删了就报错不跑，不悄悄换成别的。在它跑出来的卡片上追问（飞书话题里、网页上接着问）也用它（记在 `meta` 的 `tpl:<session>`）。Codex 定时任务沿用模板权限，「可改」会自动审核需要审批的 MCP 调用，「只读」会拒绝这类调用 |
 
 - 每 10 秒看一眼，跨进新的一分钟才对 cron；机器睡着 / 服务关着错过的不补。
 - 同一个任务上一次还没跑完，这次跳过。

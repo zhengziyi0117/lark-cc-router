@@ -1998,8 +1998,8 @@ const MODE_PANE = { user: USER, bot: BOT };
  * 换执行器时按档位带过去 —— 不然 Claude 那边选的「全放开」换成 Codex 就悄悄变成了只读，反过来更糟
  */
 const LEVELS = [
-  { label: '只读', claude: 'plan', codex: 'read-only', tip: ['只查不改：读代码、查日志，不动任何文件', 'Shell 命令只能读文件'] },
-  { label: '可改', claude: 'auto', codex: 'workspace-write', tip: ['常规操作直接做，危险操作会被拦下', 'Shell 命令能改项目目录里的文件'] },
+  { label: '只读', claude: 'plan', codex: 'read-only', tip: ['只查不改：读代码、查日志，不动任何文件', 'Shell 命令只能读文件。需要审批的 MCP 调用会被拒绝'] },
+  { label: '可改', claude: 'auto', codex: 'workspace-write', tip: ['常规操作直接做，危险操作会被拦下', '可改工作区文件。启用 Approve for me，需要审批的 MCP 调用和 Shell 命令由 Codex 自动审核，通过后执行'] },
   { label: '全放开', claude: 'bypassPermissions', codex: 'danger-full-access', tip: ['不做任何确认，什么都能执行 —— 只给自己用的模板', '不进沙箱，什么命令都能跑 —— 只给自己用的模板'] },
 ];
 const agentName = (t) => t?.agent === 'codex' ? 'Codex' : 'Claude Code';
@@ -3588,14 +3588,14 @@ function tplSelect(v) {
   t.value = v;
   return t;
 }
-/** 这个模板会怎么跑，一句话；Codex 没全放开就标红说 MCP 用不了（实测会被拒，见 web.ts 的 explainTemplate） */
+/** 定时任务沿用模板的权限说明。 */
 function tplNote(name, p) {
   const t = cfg.templates[name];
   if (!t) { p.className = 'hint bad'; p.textContent = '这个模板已经删了，跑不了'; return; }
-  const noMcp = t.agent === 'codex' && t.codexSandbox !== 'danger-full-access';
-  p.className = 'hint' + (noMcp ? ' bad' : '');
+  const codexLevel = t.agent === 'codex' && levelOf(t);
+  p.className = 'hint' + (codexLevel === LEVELS[0] ? ' bad' : '');
   p.textContent = [agentName(t), permLabel(t), t.project ? '在 ' + projName(t.project) + ' 里跑' : '没配项目，跑不了'].join(' · ')
-    + (noMcp ? '。Codex 这一档调 MCP 要人批准，后台没人批，查库 / 日志 / 监控都会被拒；要用 MCP 选「全放开」的模板' : '');
+    + (codexLevel ? '。' + codexLevel.tip[1] : '');
 }
 
 /** 新建 / 编辑定时任务。会话是定的（从哪个会话点进来就是哪个），保存即生效 */
