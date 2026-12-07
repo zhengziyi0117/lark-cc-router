@@ -894,7 +894,8 @@ async function rememberThread(db: Db, stream: Pick<CardStream, 'cardId' | 'sessi
  * 发卡片、改卡片这条 lark-cli 的路真走一遍 —— 没登录、缺权限、证书不认，试跑当场报出来，
  * 不用等别人 @ 了没反应再去翻日志。
  * 用来预览"这句话丢进这个群会跑出什么"，不用真去群里 @自己 刷屏。
- * 带 `resume` 就在那次 session 上接着问（`claude -p --resume`），不用从零重查。
+ * 带 `resume` 就在那次 session 上接着问（`claude -p --resume`），不用从零重查：
+ * 带 `replyTo` 就以原入口的身份回到飞书原话题，不带就一张卡片都不发（quiet），只在网页上看。
  * 立刻返回作业 id，CC 在后台跑，进度照常进 SSE。
  */
 export function runTest(
@@ -902,12 +903,13 @@ export function runTest(
   pool: Pool,
   db: Db,
   o: { chatId: string; project: string; prompt: string; resume?: string; mode?: ModeName; replyTo?: string },
-  deps: Deps = o.mode === 'bot' ? BOT : REAL,
+  deps: Deps = o.mode === 'bot' && o.replyTo ? BOT : REAL,
 ): string {
   const id = `test-${Date.now().toString(36)}`;
   const project = o.project || projectFor(cfg, o.chatId);
-  const who = o.replyTo ? '网页追问' : '试跑';
-  startJob({ id, chatId: o.chatId, who, q: o.prompt, project, test: true, mode: o.mode, session: o.resume, reply: !!o.replyTo });
+  const who = o.resume ? '网页追问' : '试跑';
+  const quiet = !!o.resume && !o.replyTo;
+  startJob({ id, chatId: o.chatId, who, q: o.prompt, project, test: true, mode: o.mode, session: o.resume, reply: !!o.replyTo, quiet });
   log(`test ${id}: ${o.prompt.slice(0, 60)} @ ${expandProject(project)}${o.resume ? ` (resume ${o.resume.slice(0, 8)})` : ''}`);
 
   const ac = new AbortController();
@@ -915,15 +917,16 @@ export function runTest(
   tests.set(id, { ac, settled: new Promise<void>((r) => { settle = r; }) });
   /** 被谁掐的：web 上点「终止」还是停机（abort 带的原因） */
   const stop = (): Stop => (ac.signal.reason as Stop | undefined)?.note ? ac.signal.reason : STOPPED_WEB;
-  // 网页上接着问、要回飞书：以原入口的身份回在原消息底下（群里进原话题，私聊是引用），跟「重发到飞书」一个走法。否则发给我自己
-  const stream = new CardStream(async () => {
+  // 网页上接着问、要回飞书：以原入口的身份回在原消息底下（群里进原话题，私聊是引用），跟「重发到飞书」一个走法。
+  // 试跑发给我自己，以我的身份发、也以我的身份改（发和改换了身份，飞书不让改）
+  const stream = quiet ? undefined : new CardStream(async () => {
     if (o.replyTo) {
       const m = await deps.fetchMessage(o.replyTo, o.mode ?? 'user');
       if (!m) throw new Error('原消息取不到了：被撤回了，或者没权限');
       return deps.replyCard(o.replyTo, thinkingCard(who, o.prompt), m.chat_type !== 'p2p');
     }
     if (!cfg.me) throw new Error('飞书还没登录（lark-cli），认不出你是谁');
-    return sendCard(cfg.me, thinkingCard(who, o.prompt));
+    return deps.sendCard(cfg.me, thinkingCard(who, o.prompt));
   }, who, o.prompt, deps.updateCard);
   void (async () => {
     await pool.acquire();
@@ -931,8 +934,8 @@ export function runTest(
     let error: string | undefined;
     try {
       // 一开跑就发卡片，不等模型开口。出错留到下面 await 的时候报，这里先挂上处理，别成了未处理的 rejection
-      const opened = stream.open();
-      opened.then(() => markPosted(id), () => {});
+      const opened = stream?.open();
+      opened?.then(() => markPosted(id), () => {});
       try {
         let ok: boolean, why: string | undefined;
         ({ text, ok, error: why } = await runOnApis(cfg, o.chatId, {
@@ -941,8 +944,8 @@ export function runTest(
           prompt: o.prompt,
           resume: o.resume,
           systemPrompt: promptFor(cfg, o.chatId),
-          onEvent: (e) => { checkHealth(cfg, db, o.chatId, project, e, id, sendText); pushEvent(id, e); stream.push(e); },
-        }));
+          onEvent: (e) => { checkHealth(cfg, db, o.chatId, project, e, id, deps.sendText); pushEvent(id, e); stream?.push(e); },
+        }, deps.runAgent));
         if (ac.signal.aborted) error = stop().error;
         else if (!ok) error = why ? `agent 非正常结束：${why}` : 'agent 非正常结束';
       } catch (e: any) {
@@ -952,7 +955,7 @@ export function runTest(
       }
       // 卡片发没发出去、改没改上，都算进这次试跑的结果 —— 试跑就是来验这条路的
       let sendError: string | undefined;
-      try {
+      if (stream) try {
         await opened;
         await stream.finish(ac.signal.aborted ? stop().note : text, !error);
         if (stream.error) throw new Error(`发出去了，但没改上：${stream.error}`);

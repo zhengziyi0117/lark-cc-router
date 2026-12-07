@@ -32,8 +32,10 @@ export interface Job {
   posted?: boolean;
   /** 飞书卡片没发出去 / 收尾那帧没改上的原因。有它就不算成功：web UI 上那个按钮变成「重发到飞书」 */
   sendError?: string;
-  /** 网页上接着问、卡片回到了飞书原消息底下（不是发给我自己） */
+  /** 网页上接着问、卡片回到了飞书原消息底下 */
   reply?: boolean;
+  /** 网页上接着问、没勾回飞书：一张卡片都不发，只在网页上看 */
+  quiet?: boolean;
   /** 定时任务跑的：任务名（这时 test 也是 true —— 不是群消息，没有原会话可回） */
   cron?: string;
   /** 用量（token）。实时作业页面从事件里自己算；重启后的历史作业只剩库里这两个数 */
@@ -76,7 +78,7 @@ export function snapshot(): Job[] {
 }
 
 /** session 接着问的时候一开始就知道（页面按 session 把同一串追问聚在一起），新开的等 init 事件 */
-export function startJob(o: Pick<Job, 'id' | 'chatId' | 'who' | 'q' | 'project' | 'test' | 'mode' | 'session' | 'reply' | 'cron'>): Job {
+export function startJob(o: Pick<Job, 'id' | 'chatId' | 'who' | 'q' | 'project' | 'test' | 'mode' | 'session' | 'reply' | 'quiet' | 'cron'>): Job {
   const job: Job = { ...o, status: 'running', events: [], startedAt: Date.now() };
   jobs.set(job.id, job);
   while (jobs.size > MAX_JOBS) jobs.delete(jobs.keys().next().value!);

@@ -866,7 +866,7 @@ function argSummary(input) {
 }
 const chatOf = (id) => (allChats || []).find((c) => c.chatId === id);
 /** 不是群消息的作业叫什么：定时任务 / 网页追问 / 试跑 */
-const trialName = (j) => j.cron ? '定时 · ' + j.cron : j.reply ? '网页追问' : '试跑';
+const trialName = (j) => j.cron ? '定时 · ' + j.cron : j.reply || j.quiet ? '网页追问' : '试跑';
 /* 定时任务挂在会话上（chatId 空 = 发给自己，放在「全部作业」页） */
 const schedOf = (name) => (cfg?.schedules || []).find((x) => x.name === name);
 const schedsOf = (chatId) => (cfg?.schedules || []).filter((x) => (x.chatId || '') === chatId);
@@ -1190,6 +1190,7 @@ function threadChip(j) {
     p.title = j.sendError;
     return p;
   }
+  if (j.quiet) return el('span', 'pill', '没发飞书');
   if (j.cron && j.status === 'skipped') return el('span', 'pill', '没发出 · 判断不用发');
   if (j.cron && j.status === 'running') return el('span', 'pill', '跑完再发');
   if (j.test) return j.posted ? el('span', 'pill done', j.cron && j.chatId ? '已发到群' : '已发给自己')
@@ -1235,7 +1236,7 @@ function renderDetail() {
   const dm = !j.test && isP2P(j.chatId);
   const whom = isBot ? '@机器人' : '@你';
   const src = g.find((x) => !x.test);
-  h.appendChild(el('h2', null, !src ? (g[0].cron ? '定时任务「' + g[0].cron + '」' : j.reply ? '网页追问' : '手动试跑') : dm ? `${src.who} 在私聊里 ${whom}` : `${src.who} 在「${chatName(src.chatId)}」${whom}`));
+  h.appendChild(el('h2', null, !src ? (g[0].cron ? '定时任务「' + g[0].cron + '」' : j.reply || j.quiet ? '网页追问' : '手动试跑') : dm ? `${src.who} 在私聊里 ${whom}` : `${src.who} 在「${chatName(src.chatId)}」${whom}`));
   // 标题底下一行：什么时候 · 私聊还是群 · 几问 · 飞书那边发没发，右边是按钮。别的都在侧栏
   const tb = el('div', 'toolbar');
   const meta = el('div', 'dmeta');
@@ -1743,7 +1744,7 @@ function renderSide(g, turns, session, t, same) {
   // 每一问都有自己的卡片，这里看最新那张
   const cs = sec('飞书卡片');
   cs.firstChild.append(threadChip(j));
-  if (j.posted || j.status === 'running') {
+  if (!j.quiet && (j.posted || j.status === 'running')) {
     const d = el('details', 'scard');
     d.appendChild(el('summary', null, '预览最新这张'));
     const load = () => { if (d.open && !d._done) { d._done = true; cardPreview(d, j); } };
@@ -3693,15 +3694,15 @@ function renderComposer(g) {
   const session = g.find((j) => j.session)?.session;
   box.hidden = !session;
   if (box.hidden) { cFor = null; return; }
-  // 卡片要回飞书的话，回在这一串最近一条飞书消息底下（群里进原话题，私聊引用它），用它当时的身份
+  // 要发就回在这一串最近一条飞书消息底下（群里进原话题，私聊引用它），用它当时的身份；不勾就不发飞书
   const src = [...g].reverse().find((j) => !j.test && /^om_/.test(j.id));
   const busy = g.some((j) => j.status === 'running');
   if (cFor?.session !== session) cErr = '';
   cFor = { g, session, src };
   $('c-replybox').hidden = !src;
-  if (src) $('c-reply-t').textContent = `卡片回到飞书${isP2P(src.chatId) ? '原私聊' : '原话题'}（${src.mode === 'bot' ? '机器人' : '你本人'}发）`;
+  if (src) $('c-reply-t').textContent = `发到飞书${isP2P(src.chatId) ? '原私聊' : '原话题'}（${src.mode === 'bot' ? '机器人' : '你本人'}发）`;
   $('c-go').disabled = busy;
-  $('c-stat').textContent = $('c-stat').title = busy ? '还在跑，跑完再接着问' : cErr || (src && $('c-reply').checked ? '' : '卡片只发给你自己');
+  $('c-stat').textContent = $('c-stat').title = busy ? '还在跑，跑完再接着问' : cErr || (src && $('c-reply').checked ? '' : '不发飞书，只在这里看');
 }
 $('c-reply').onchange = () => {
   try { localStorage.setItem('lcr.reply', $('c-reply').checked ? '1' : '0'); } catch (e) {}

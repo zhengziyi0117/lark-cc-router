@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   apiHealth,
   anchorOf, claudeArgsFor, drain, stopJob, imageKeys, investigate, isForMe, isSkip, shouldOpenThread, sinceFor, onBotMessage, rerunMessage, closeOrphans,
-  runSchedule, NOTIFY_CRITERIA, type Deps,
+  runSchedule, runTest, NOTIFY_CRITERIA, type Deps,
 } from './pipeline.ts';
 import { readFileSync, statSync, existsSync } from 'node:fs';
 import type { Message } from './lark.ts';
@@ -15,6 +15,7 @@ import type { Verdict } from './judge.ts';
 import type { Config, Scope } from './config.ts';
 import { Db } from './db.ts';
 import { Pool } from './store.ts';
+import { snapshot } from './bus.ts';
 
 const ME = 'ou_me';
 const cfg = { me: ME, self: false };
@@ -657,6 +658,26 @@ test('判定也按来源顺序：第一个网关挂了换下一个；订阅不�
   cfg.apis = [{ name: 'sub', kind: 'subscription' }, { name: 'j1', kind: 'gateway', baseUrl: 'http://j1', token: 't' }, { name: 'j2', kind: 'gateway', baseUrl: 'http://j2', token: 't' }];
   await investigate(cfg, new Pool(3), tmpDb(), msg({ message_id: 'om_j2', chat_id: 'oc_j2' }), f.deps);
   assert.deepEqual(seen, ['http://j1', 'http://j2']);
+});
+
+test('网页追问：勾了回飞书原话题，不勾一张卡片都不发', { timeout: 5000 }, async () => {
+  const f = fake(async () => ({ ok: true, text: '答' }));
+  const db = tmpDb(), pool = new Pool(1), c = testCfg('oc_1');
+  const job = (id: string) => snapshot().find((j) => j.id === id)!;
+  const done = async (id: string) => { while (job(id).status === 'running') await tick(); return job(id); };
+  const base = { chatId: 'oc_1', project: tmpdir(), prompt: '接着问', resume: 's1', mode: 'bot' as const };
+
+  const quiet = await done(runTest(c, pool, db, base, f.deps));
+  assert.equal(quiet.status, 'done');
+  assert.equal(quiet.quiet, true);
+  assert.ok(!quiet.posted);
+  assert.deepEqual(f.replies, []);
+  assert.equal(f.updates(), 0);
+
+  const reply = await done(runTest(c, pool, db, { ...base, replyTo: 'om_src' }, { ...f.deps, fetchMessage: async (id) => msg({ message_id: id }) }));
+  assert.equal(reply.status, 'done');
+  assert.ok(reply.posted && reply.reply);
+  assert.deepEqual(f.replies, ['om_src']);
 });
 
 // 放最后：drain 之后 pipeline 就是停机状态了
