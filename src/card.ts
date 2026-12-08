@@ -1,5 +1,5 @@
 import { updateCard } from './lark.ts';
-import type { AgentEvent } from './agent.ts';
+import { Usage, type AgentEvent } from './agent.ts';
 
 /**
  * 卡片 JSON 组装 + CardStream（正文 / 排查过程分开累积，节流后原地更新同一条消息）。
@@ -30,6 +30,12 @@ const THROTTLE_MS = 1200;
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s);
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
+/** 跟 web UI（page.html 的 tok / dur）一个写法 */
+const tok = (n: number) => (n >= 1000 ? (n / 1000).toFixed(n >= 100_000 ? 0 : 1) + 'k' : String(n));
+function dur(ms: number): string {
+  const s = Math.round(ms / 1000);
+  return s < 60 ? s + 's' : Math.floor(s / 60) + 'm' + String(s % 60).padStart(2, '0') + 's';
+}
 
 /**
  * 按**字节**裁。直接 slice 会把一个汉字/emoji 切成半个，出去是乱码 ——
@@ -107,8 +113,12 @@ export interface CardInput {
   /** 排查过程：思考 + 工具调用 + 工具返回，**按发生的顺序**排成一条时间线 */
   process: string;
   tools: number;
-  /** CC 的 session id —— 贴在卡片最后，方便 --resume 接着问 */
+  /** CC 的 session id —— 贴在卡片最后，方便 --resume 接着问。`codex:` 开头的是 Codex */
   session?: string;
+  /** 这一轮耗时（ms）、上下文、输出 token。只在收尾那帧露出来 —— 跑着的时候数一直变，流式卡片得整卡重写（见 KitStream） */
+  ms?: number;
+  ctx?: number;
+  out?: number;
   /** CardKit 流式卡片（见 KitStream）：config 里开 streaming_mode，跑的时候面板标题不带工具次数 */
   streaming?: boolean;
   /** 按时间顺序排（机器人的卡片）：过程在上、结论在下。正文怎么取见 CardBuilder.chrono */
@@ -188,11 +198,16 @@ function assemble(s: CardInput, text: string, process: string): any {
   const counted = s.tools && !(s.streaming && s.status === 'running');
   if (process) elements.push(panel(counted ? `过程 · ${s.tools} 次工具调用` : '过程', mds(PROC_ID, process, { text_size: 'notation' })));
 
-  // session id 贴在最下面：想接着问的人可以 `claude --resume` 它，不用从零重查
-  if (s.session) {
-    const label = s.session.startsWith('codex:') ? 'Codex session ' + s.session.slice(6) : 'session ' + s.session;
-    elements.push({ tag: 'markdown', text_size: 'notation', content: `<font color='grey'>${esc(label)}</font>` });
-  }
+  // 最底下一行：哪个引擎 · 耗时 · 用量 · session（想接着问的人可以 --resume 它，不用从零重查）
+  const end = s.status !== 'running';
+  const foot = [
+    s.session && (s.session.startsWith('codex:') ? 'Codex' : 'Claude Code'),
+    end && s.ms && dur(s.ms),
+    end && s.ctx && `上下文 ${tok(s.ctx)}`,
+    end && s.out && `输出 ${tok(s.out)}`,
+    s.session && 'session ' + s.session.replace(/^codex:/, ''),
+  ].filter(Boolean).join(' · ');
+  if (foot) elements.push({ tag: 'markdown', text_size: 'notation', content: `<font color='grey'>${esc(foot)}</font>` });
 
   return {
     schema: '2.0',
@@ -259,6 +274,7 @@ export class CardBuilder {
   process = '';
   tools = 0;
   session?: string;
+  readonly usage = new Usage();
   /**
    * 按时间顺序（机器人的卡片）：正文只留**最后一段话**。说完一段又接着想 / 调工具，那段就是
    * "我先看下日志"这种过场话，挪进过程、排在它引出的那次工具调用前面。
@@ -273,6 +289,7 @@ export class CardBuilder {
   }
 
   push(ev: AgentEvent): void {
+    if (this.usage.add(ev)) return;
     if (this.chrono && this.text && (ev.kind === 'thinking' || ev.kind === 'tool' || ev.kind === 'result')) {
       this.process += this.text;
       this.text = '';
@@ -330,6 +347,8 @@ export class CardStream {
   private readonly who: string;
   private readonly q: string;
   private readonly openCard: () => Promise<string>;
+  /** 耗时从这儿算：@ 进来到收尾（排队等名额也算，提问的人等的就是这么久） */
+  private readonly t0 = Date.now();
   protected readonly update: typeof updateCard;
   protected messageId?: string;
   /** 流式卡片（KitStream）把它打开：卡片 config 带 streaming_mode */
@@ -430,6 +449,7 @@ export class CardStream {
       who: this.who, q: this.q, status,
       text: this.b.text, process: this.b.process,
       tools: this.b.tools, session: this.b.session, chrono: this.b.chrono,
+      ms: Date.now() - this.t0, ctx: this.b.usage.ctx, out: this.b.usage.out,
       streaming: this.streaming && status === 'running',
     });
     const n = bytes(JSON.stringify(card));

@@ -188,6 +188,8 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
   let owned = false, subscribed = false, ended = false;
   let text = '', error: string | undefined, ok = false;
   let partial = '', itemId = '';
+  /** 线程累计输出在这一轮开始前是多少：total 是整个线程的，减掉它才是这一轮的 */
+  let outBase: number | undefined;
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let interruptTimer: ReturnType<typeof setTimeout> | undefined;
   const tools = new Set<string>();
@@ -233,6 +235,11 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
         }
         if (end) emit({ kind: 'result', id: i.id, text: tool.output, isError: ['failed', 'declined'].includes(i.status) || !!i.error || !!i.exitCode });
       }
+    } else if (method === 'thread/tokenUsage/updated') {
+      // last = 最近一次调模型（inputTokens 含缓存，就是上下文）；同一个 msgId，Usage 取最大的那个
+      const { last, total } = p.tokenUsage;
+      outBase ??= total.outputTokens - last.outputTokens;
+      emit({ kind: 'usage', msgId: turn, ctx: last.inputTokens, out: total.outputTokens - outBase });
     } else if (method === 'turn/completed') {
       finish(p.turn.status === 'completed', p.turn.error?.message ?? error);
     } else if (method === 'error' && !p.willRetry) {

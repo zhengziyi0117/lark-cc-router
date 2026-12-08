@@ -236,6 +236,7 @@ export function cardForJob(job: Job, status: CardStatus): unknown {
     who: job.cron ? `定时 · ${job.who}` : job.who, q: job.q, status,   // 跟定时任务第一次发的那张一个标题
     // 重启后从库里读回来的作业没有事件，session 只剩 job 上那个
     text: b.text, process: b.process, tools: b.tools, session: b.session || job.session, chrono: b.chrono,
+    ms: job.endedAt && job.endedAt - job.startedAt, ctx: b.usage.ctx || job.ctx, out: b.usage.out || job.out,
     bare: !!job.cron,   // 定时任务只放正文，跟第一次发的一样
   });
 }

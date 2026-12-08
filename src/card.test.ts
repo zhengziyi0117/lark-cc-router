@@ -509,7 +509,12 @@ test('一个 markdown 组件最多 4 张表（飞书超了整卡拒收）：第 
   assert.deepEqual(ids, ['"element_id":"body"', '"element_id":"body2"', '"element_id":"proc"', '"element_id":"proc2"', '"element_id":"proc3"']);
   // 只放正文（定时任务）：原问题、过程不要，session 留着（终端里能 --resume）
   const bare: any = buildCard({ who: 'w', q: '原问题', status: 'done', text: '结论', process: '过程', tools: 2, session: 's1', bare: true });
-  assert.deepEqual(bare.body.elements.map((e: any) => e.content), ['结论', "<font color='grey'>session s1</font>"]);
+  assert.deepEqual(bare.body.elements.map((e: any) => e.content), ['结论', "<font color='grey'>Claude Code · session s1</font>"]);
+  // 收尾那帧底下带引擎、耗时、用量；跑着的时候不带（数一变流式卡片就得整卡重写）
+  const foot = (c: any) => c.body.elements.at(-1).content;
+  const stats = { who: 'w', q: 'q', text: '结论', process: '', tools: 0, session: 'codex:t1', ms: 83_000, ctx: 45_200, out: 3_100 };
+  assert.equal(foot(buildCard({ ...stats, status: 'done' })), "<font color='grey'>Codex · 1m23s · 上下文 45.2k · 输出 3.1k · session t1</font>");
+  assert.equal(foot(buildCard({ ...stats, status: 'running' })), "<font color='grey'>Codex · session t1</font>");
   for (const m of JSON.stringify(card).match(/"content":"(?:[^"\\]|\\.)*"/g)!) {
     assert.ok((m.match(/\|---\|---\|/g) ?? []).length <= 4, '每个组件最多 4 张表');
   }

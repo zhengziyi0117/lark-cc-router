@@ -51,6 +51,9 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
         notify('item/started', { item });
         notify('item/completed', { item: { ...item, exitCode: 0, aggregatedOutput: '/project' } });
         notify('item/completed', { item: { type: 'agentMessage', id: 'a', text: '结论' } });
+        // total 是整个线程累计的（之前几轮输出过 900）：这一轮只算 1000 - 900 + 后面那次的 50
+        notify('thread/tokenUsage/updated', { tokenUsage: { last: { inputTokens: 5000, outputTokens: 100 }, total: { outputTokens: 1000 } } });
+        notify('thread/tokenUsage/updated', { tokenUsage: { last: { inputTokens: 6000, outputTokens: 50 }, total: { outputTokens: 1050 } } });
         return notify('turn/completed', { turn: { id: turnId, status: 'completed' } });
       }
       case 'turn/interrupt':
@@ -80,7 +83,10 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
   const result = await a;
   assert.ok(result.ok && result.sessionId?.startsWith('codex:'));
   assert.equal(result.text, '结论');
-  assert.deepEqual(events.map(e => e.kind), ['init', 'text', 'tool', 'result', 'text', 'done']);
+  assert.deepEqual(events.map(e => e.kind), ['init', 'text', 'tool', 'result', 'text', 'usage', 'usage', 'done']);
+  const usage = new Usage();
+  events.forEach(e => usage.add(e));
+  assert.deepEqual([usage.ctx, usage.out], [6000, 150], '上下文取最后一次调模型的，输出只算这一轮');
   assert.deepEqual(events[3], { kind: 'result', id: 'cmd', text: '/project', isError: false });
   assert.equal(await steer('太迟了', []), false);
   const resume = { ...codex, sandbox: 'workspace-write' as const, resume: result.sessionId.slice(6) };

@@ -94,9 +94,9 @@ test('重发卡片：重启后读回来的作业没有事件，session 和正文
   const s = JSON.stringify(cardForJob({ ...job, events: [] }, 'done'));
   assert.match(s, /定时 · 巡检/);
   assert.match(s, /有 3 单卡住/);
-  assert.match(s, /Codex session abc/);
+  assert.match(s, /Codex · session abc/);
   assert.doesNotMatch(s, /看下卡单/, '定时任务不带任务原文');
-  assert.match(JSON.stringify(cardForJob({ ...job, events: [], cron: undefined, test: false }, 'done')), /看下卡单[\s\S]*Codex session abc/, '普通作业照旧');
+  assert.match(JSON.stringify(cardForJob({ ...job, events: [], cron: undefined, test: false }, 'done')), /看下卡单[\s\S]*Codex · session abc/, '普通作业照旧');
 });
 
 test('失败的看过了：记进它所在的那个库，重启读回来还算看过；另一个库、没看的都不动', () => {
