@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAgent, readTranscript, CONTINUE, Usage, type AgentEvent } from './agent.ts';
-import { codexSettings, disconnectCodex, updateCodexSettings, type Steer } from './codex.ts';
+import { codexConnection, codexSettings, disconnectCodex, updateCodexSettings, type Steer } from './codex.ts';
 
 test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 }, async (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'lcr-codex-')));
@@ -136,6 +136,113 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
   assert.ok((await overridden).ok);
   assert.deepEqual(params('thread/start').at(-1), { ...options, ...autoReview, sandbox: 'workspace-write', model: 'second' });
   assert.equal(params('turn/start').at(-1).effort, 'medium', '全局强度超出模板模型的档位时采用模型默认值');
+});
+
+test('Codex 代理断线：提交前可重连，提交后只认原轮次', { timeout: 10_000 }, async t => {
+  const service = new WebSocketServer({ host: '127.0.0.1', port: 0, autoPong: false });
+  await once(service, 'listening');
+  const previous = process.env.LCR_CODEX_ENDPOINT;
+  process.env.LCR_CODEX_ENDPOINT = 'ws://127.0.0.1:' + service.address().port;
+  t.after(() => {
+    disconnectCodex();
+    service.close();
+    if (previous === undefined) delete process.env.LCR_CODEX_ENDPOINT; else process.env.LCR_CODEX_ENDPOINT = previous;
+  });
+  const o = { project: process.cwd(), prompt: '执行一次', systemPrompt: '', claudeArgs: [],
+    codex: { sandbox: 'read-only' as const, model: '', images: [] } };
+  let mode = '', connections = 0, starts = 0, resumes = 0;
+  const ping = Promise.withResolvers<void>();
+  const rejoined = Promise.withResolvers<void>();
+  service.on('connection', socket => {
+    connections++;
+    socket.on('ping', () => {
+      if (mode === 'stale') return socket.terminate();
+      if (mode === 'silent') return ping.resolve();
+      socket.pong();
+    });
+    socket.on('message', raw => {
+      const { id, method, params } = JSON.parse(raw.toString());
+      const reply = (result: unknown) => socket.send(JSON.stringify({ id, result }));
+      const turn = { id: 'original', status: 'completed', items: [{ type: 'agentMessage', id: 'a', text: '已执行' }] };
+      switch (method) {
+        case 'initialized': return;
+        case 'thread/start':
+          if (mode === 'before') { mode = ''; return socket.terminate(); }
+          return reply({ thread: { id: 'thread' } });
+        case 'turn/start':
+          starts++;
+          if (mode === 'unknown') return socket.terminate();
+          reply({ turn: { id: turn.id } });
+          if (mode === 'answered') socket.send(JSON.stringify({ method: 'item/completed',
+            params: { threadId: 'thread', turnId: turn.id, item: turn.items[0] } }));
+          if (mode !== 'silent') socket.close();
+          return;
+        case 'thread/resume':
+          resumes++;
+          assert.equal(params.threadId, 'thread');
+          if (mode === 'active') {
+            reply({ thread: { id: 'thread', status: { type: 'active' }, turns: [{ ...turn, status: 'inProgress', items: [] }] } });
+            socket.send(JSON.stringify({ method: 'item/completed', params: { threadId: 'thread', turnId: turn.id, item: turn.items[0] } }));
+            return;
+          }
+          if (mode === 'missing') turn.id = 'other';
+          if (mode === 'interrupted') turn.status = 'interrupted';
+          return reply({ thread: { id: 'thread', status: { type: 'idle' }, turns: [turn] } });
+        case 'turn/steer':
+          assert.equal(params.expectedTurnId, turn.id);
+          reply({ turnId: turn.id });
+          return socket.send(JSON.stringify({ method: 'turn/completed', params: { threadId: 'thread', turn } }));
+        default: reply({});
+      }
+    });
+  });
+  await codexConnection();
+  mode = 'stale';
+  await codexConnection();
+  assert.equal(connections, 2, '空闲期间代理失效，复用前发现并更换');
+  mode = 'before';
+  assert.equal((await runAgent(o)).text, '已执行');
+  mode = 'active';
+  const original = Promise.withResolvers<Steer>();
+  const active = runAgent({ ...o, onSteerReady: original.resolve, onEvent(e) {
+    if (e.kind === 'text') rejoined.resolve();
+  } });
+  await rejoined.promise;
+  assert.ok(await (await original.promise)('追问', []), '重连后沿用原追问入口');
+  assert.ok((await active).ok);
+  mode = 'answered';
+  const events: AgentEvent[] = [];
+  assert.ok((await runAgent({ ...o, onEvent: e => events.push(e) })).ok);
+  assert.equal(events.filter(e => e.kind === 'text').length, 1, '已发出的答案不重复上卡');
+  for (mode of ['missing', 'interrupted', 'unknown']) {
+    const result = await runAgent(o);
+    assert.equal(result.ok, false);
+    assert.match(result.error!, /未重复执行/);
+  }
+  assert.deepEqual([starts, resumes], [6, 5], '不重发 turn/start，没拿到轮次 ID 不猜测');
+
+  mode = 'abort';
+  const ac = new AbortController();
+  const cancelled = await runAgent({ ...o, signal: ac.signal, onEvent(e) {
+    if (e.kind === 'thinking') ac.abort();
+  } });
+  assert.equal(cancelled.ok, false);
+  assert.equal(resumes, 5, '用户取消后不再恢复');
+
+  disconnectCodex();
+  mode = 'silent';
+  // 等 ws 用真实时钟清掉关闭握手的定时器，再切换到模拟时钟。
+  await Promise.all([...service.clients].map(socket => once(socket, 'close')));
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const ready = Promise.withResolvers<Steer>();
+  const job = runAgent({ ...o, onSteerReady: ready.resolve });
+  await ready.promise;
+  t.mock.timers.tick(15_000);
+  await ping.promise;
+  t.mock.timers.tick(5_000);
+  t.mock.timers.reset();
+  assert.ok((await job).ok, '没有新请求也能发现假活并找回结果');
+  assert.equal(starts, 8);
 });
 
 test('套接字不可用时只运行连接代理，不拉起服务', { skip: process.platform === 'win32' }, async t => {
