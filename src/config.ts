@@ -26,7 +26,7 @@ export const DEFAULT_SYSTEM_PROMPT = `你在飞书里代我回答问题：群里
 /** `claude --permission-mode` 的取值。plan = 只读（只看不改） */
 export const PERMISSION_MODES = ['auto', 'acceptEdits', 'plan', 'manual', 'dontAsk', 'bypassPermissions'] as const;
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
-export type Agent = 'claude' | 'codex';
+export type Agent = 'claude' | 'codex' | 'acp';
 export const CODEX_SANDBOXES = ['read-only', 'workspace-write', 'danger-full-access'] as const;
 export type CodexSandbox = (typeof CODEX_SANDBOXES)[number];
 
@@ -108,6 +108,10 @@ export interface Template {
   codexEffort?: string;
   /** Codex 速度档（service tier）：priority = Fast，default = 标准。不填跟随 Codex 配置 */
   codexTier?: string;
+  /** ACP 执行器的启动命令，比如 `agy acp`（见 acp.ts） */
+  acpCommand?: string;
+  /** ACP 权限档位：不填 = 只读，auto = 可改，all = 全放开（见 acp.ts 的 allow） */
+  acpPermission?: 'auto' | 'all';
   /** 查哪个项目 */
   project?: string;
   /**
@@ -141,6 +145,8 @@ export interface Resolved {
   codexSandbox: CodexSandbox;
   codexEffort?: string;
   codexTier?: string;
+  acpCommand?: string;
+  acpPermission?: 'auto' | 'all';
   project: string;
   model: string;
   permissionMode: PermissionMode;
@@ -276,10 +282,11 @@ export function resolveChat(cfg: Pick<Scope, 'chats' | 'templates' | 'defaultTem
   const t = cfg.templates[name] ?? {};
   return {
     template: name,
-    agent: t.agent === 'codex' ? 'codex' : 'claude',
+    agent: t.agent === 'codex' || t.agent === 'acp' ? t.agent : 'claude',
     codexSandbox: CODEX_SANDBOXES.includes(t.codexSandbox!) ? t.codexSandbox! : 'read-only',
     ...(t.agent === 'codex' && t.codexEffort && { codexEffort: t.codexEffort }),
     ...(t.agent === 'codex' && t.codexTier && { codexTier: t.codexTier }),
+    ...(t.agent === 'acp' && { acpCommand: t.acpCommand ?? '', ...(t.acpPermission && { acpPermission: t.acpPermission }) }),
     project: t.project ?? '',
     model: t.model ?? '',
     permissionMode: t.permissionMode ?? 'auto',
@@ -530,12 +537,14 @@ export function sanitizeConfig(body: any, cfg: Config): EditableConfig {
     if (!key) continue;
     const o = (v ?? {}) as any;
     const t: Template = {};
-    if (o.agent === 'codex') t.agent = 'codex';
+    if (o.agent === 'codex' || o.agent === 'acp') t.agent = o.agent;
+    if (o.agent === 'acp' && typeof o.acpCommand === 'string' && /^[^\n]{1,512}$/.test(o.acpCommand.trim())) t.acpCommand = o.acpCommand.trim();
+    if (o.agent === 'acp' && ['auto', 'all'].includes(o.acpPermission)) t.acpPermission = o.acpPermission;
     if (o.codexSandbox !== 'read-only' && CODEX_SANDBOXES.includes(o.codexSandbox)) t.codexSandbox = o.codexSandbox;
     if (typeof o.codexEffort === 'string' && /^[\w-]{1,64}$/.test(o.codexEffort)) t.codexEffort = o.codexEffort;
     if (typeof o.codexTier === 'string' && /^[\w-]{1,64}$/.test(o.codexTier)) t.codexTier = o.codexTier;
     if (str(o.project)) t.project = str(o.project);
-    if (o.agent === 'codex' ? typeof o.model === 'string' && /^\S{1,256}$/.test(o.model.trim()) : isModelName(o.model)) t.model = o.model.trim();
+    if (o.agent === 'codex' || o.agent === 'acp' ? typeof o.model === 'string' && /^\S{1,256}$/.test(o.model.trim()) : isModelName(o.model)) t.model = o.model.trim();
     if (PERMISSION_MODES.includes(o.permissionMode)) t.permissionMode = o.permissionMode;
     if (str(o.prompt)) t.prompt = str(o.prompt);
     if (str(o.judge)) t.judge = str(o.judge);

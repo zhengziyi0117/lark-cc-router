@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCodex, type CodexOptions, type Steer } from './codex.ts';
+import { runAcp, type AcpOptions } from './acp.ts';
 import { bin, claudeDir, killTree } from './bins.ts';
 import { expandProject } from './config.ts';
 
@@ -60,6 +61,7 @@ export interface RunOptions {
   prompt: string;
   claudeArgs: string[];
   codex?: CodexOptions;
+  acp?: AcpOptions;
   onSteerReady?: (steer: Steer) => void;
   systemPrompt: string;
   /** 传了就能拿到实时事件；卡片和 web UI 的接入点 */
@@ -162,6 +164,7 @@ process.on('exit', () => { for (const c of live) killTree(c, true); });
  */
 export function runAgent(o: RunOptions): Promise<RunResult> {
   if (o.codex) return runCodex(o, o.codex);
+  if (o.acp) return runAcp(o, o.acp);
   return new Promise((resolve) => {
     // 还没轮到跑就被掐了（排队期间被同会话的新消息顶掉）—— 连进程都别起
     if (o.signal?.aborted) {

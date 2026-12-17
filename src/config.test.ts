@@ -326,6 +326,20 @@ test('Codex 模板能从 Web 保存并重新加载，未知沙箱值落回只读
   assert.equal(next.templates.全放开.codexSandbox, 'danger-full-access', '三档权限的「全放开」：显式选了才有');
 });
 
+test('ACP 模板：启动命令、权限档位、模型能存能读，坏值丢掉，别的执行器不留 ACP 字段', () => {
+  const path = tmp({ oc_a: '' });
+  const next = sanitizeConfig({ templates: {
+    通用: { agent: 'acp', acpCommand: ' agy acp ', acpPermission: 'auto', model: 'gemini-4-neon' },
+    坏的: { agent: 'acp', acpCommand: 'a\nb', acpPermission: 'yolo' },
+    不是acp: { acpCommand: 'agy acp', acpPermission: 'all' },
+  } }, loadConfig(path));
+  saveConfig(next, path);
+  const r = resolveChat(loadUser(path), 'oc_a');
+  assert.deepEqual([r.agent, r.acpCommand, r.acpPermission, r.model], ['acp', 'agy acp', 'auto', 'gemini-4-neon']);
+  assert.deepEqual(next.templates.坏的, { agent: 'acp' }, '没命令跑的时候报「没填启动命令」，权限落回只读');
+  assert.deepEqual(next.templates.不是acp, {});
+});
+
 test('只绑定 Codex 的白名单用不到 Claude，打开所有群时才需要默认模板的执行器', () => {
   const cfg = loadConfig(tmp({ oc_a: '排障' }, { templates: { 通用: {}, 排障: { agent: 'codex' } }, defaultTemplate: '通用' }));
   assert.deepEqual(routingTemplates(cfg), [cfg.templates.排障]);

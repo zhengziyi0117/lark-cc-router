@@ -27,14 +27,16 @@ user / bot        =  入口：开没开、默认模板、会话 → 模板、所
 | 字段 | 不填时 | 说明 |
 |---|---|---|
 | `project` | 这个模板的会话**不处理**（记一条「模板没配项目」） | 执行器的工作目录。`~/` 展开成家目录，相对路径按配置目录算 |
-| `agent` | `claude` | 选择 `claude` 或 `codex`。两个飞书入口和试跑都按模板选取 |
-| `model` | 执行器自己的默认 | Claude：档位 `opus` / `sonnet` / `haiku`（各来源上叫什么见下面 API 来源的 `models`），或完整模型名（原样发给每个来源）。Codex：App Server 的 `model` 参数 |
+| `agent` | `claude` | 选择 `claude`、`codex` 或 `acp`（接别的 harness，见下面 `acpCommand`）。两个飞书入口和试跑都按模板选取 |
+| `model` | 执行器自己的默认 | Claude：档位 `opus` / `sonnet` / `haiku`（各来源上叫什么见下面 API 来源的 `models`），或完整模型名（原样发给每个来源）。Codex：App Server 的 `model` 参数。ACP：它报的模型配置项里的值，设不上就报错 |
 | `codexSandbox` | `read-only` | Codex 的 Shell 沙箱。`workspace-write`（可改）使用原生 Approve for me（`on-request` + `auto_review`），需要审批的 MCP 调用和 Shell 命令经 Codex 审核通过后执行。`read-only` 和 `danger-full-access` 使用 `never`。首问和续问都按模板设置 |
 | `codexEffort` | 跟随 Codex | 模板的推理强度，可选档位来自 App Server 的 `model/list`，随所选模型变化 |
+| `acpCommand` | ACP 模板跑不了 | ACP 执行器的启动命令，空格分隔、参数不能带空格，比如 `agy acp`。每次作业在项目目录里起一个进程，跑完就关，会话由它自己存盘，追问用 `session/load` 接回。不提供文件 / 终端给它，它用自己的工具 |
+| `acpPermission` | 只读 | 它来问权限时怎么答（没人点）：不填 = 只批读文件 / 搜索 / 查网页；`auto` = 再批改文件，并切到它的 `auto` 模式（有的话）；`all` = 全批。它不来问就直接做的管不到，看它自己的权限设置 |
 | `permissionMode` | `auto` | `plan` = 只读；`auto`；`bypassPermissions` = 全放开。这是安全边界，不是建议 |
 
 **权限三档**：页面上两个执行器同一套说法 —— 只读（`plan` / `read-only`）、可改（`auto` / `workspace-write`）、全放开（`bypassPermissions` / `danger-full-access`）。字段还是各存各的，模板换执行器时按档位带过去、删掉另一边的字段：以前 Claude 那边选了全放开，换成 Codex 就悄悄落回只读，`config.json` 里还留着一个不生效的 `bypassPermissions`。「入口」页（@我 / @机器人 两列一张表）底下列出每个入口够得着的、不是只读的模板，以及谁能触发它（所有群 / 所有私聊 / 单独开了的群）。
-| `prompt` | 沿用执行器自己的指令 | Claude 使用 `--append-system-prompt`，Codex 使用 App Server 的 `developerInstructions` |
+| `prompt` | 沿用执行器自己的指令 | Claude 使用 `--append-system-prompt`，Codex 使用 App Server 的 `developerInstructions`，ACP 协议没有这项，放在新会话第一条消息最前面 |
 | `judge` | 不判定，每条都交给 CC | 见 [judge.md](judge.md) |
 | `api` | 按 `apis` 的顺序用，出问题换下一个 | 固定用某一个来源（名字），固定了就不换 |
 | `claudeSettings` | 不传 | 叠给 `claude --settings` 的 JSON |

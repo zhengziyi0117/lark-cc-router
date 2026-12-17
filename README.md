@@ -51,6 +51,8 @@ npm start
 
 默认通过 `codex app-server proxy` 连接本机守护进程。连接其他已有实例时，设置 `LCR_CODEX_ENDPOINT`，例如 `ws://127.0.0.1:4500` 或 `unix:///path/to/app-server.sock`。可用 `LCR_CODEX` 指定代理使用的 Codex 可执行文件。
 
+**接别的 harness（ACP）**。模板里选「执行器 → ACP」，填启动命令（比如 Antigravity 的 `agy acp`），走 [Agent Client Protocol](https://agentclientprotocol.com)：用它自己的登录、模型和 MCP。追问能接回原会话（它支持的话）。权限请求没人点，按模板档位自动答：只读只批读文件 / 搜索，可改再批改文件，全放开全批。
+
 **确认它在工作**：在开了自动回的群里 @自己 问一句真问题（要用 `SELF=1 npm start` 启动，否则你自己发的消息会被忽略），大约 2 分钟后，卡片会出现在那条消息的话题里。不想在群里刷屏的话，用 web UI 的「试跑」：卡片以你的身份发给你自己（不进群），飞书这条路不通会当场报出来；不写去重记录。
 
 ## 飞书应用与权限

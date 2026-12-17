@@ -121,6 +121,11 @@ export async function runOnApis(cfg: Scope, chatId: string, o: Omit<RunOptions, 
   const template = resolveChat(cfg, chatId);
   const images = o.images ?? [];
   if (o.resume && sessionAgent(o.resume) !== template.agent) throw new Error('接着问需要选择原会话的执行器');
+  if (template.agent === 'acp') {
+    return run({ ...o, claudeArgs: [], acp: {
+      command: template.acpCommand ?? '', model: template.model, permission: template.acpPermission, resume: o.resume?.slice('acp:'.length), images,
+    } });
+  }
   if (template.agent === 'codex') {
     return run({ ...o, claudeArgs: [], codex: {
       model: template.model, ...(template.codexEffort && { effort: template.codexEffort }), ...(template.codexTier && { tier: template.codexTier }),
@@ -213,9 +218,11 @@ const TOPIC_IMAGES = 10;
 const seenKey = (session: string) => `seen:${session}`;
 /** Codex 的线程 ID 跨目录有效，换项目要新开，避免把原项目的上下文带过去。 */
 export function canResume(db: Db, session: string, agent: Agent, project: string): boolean {
-  return sessionAgent(session) === agent && (agent !== 'codex' || db.meta<string>('cwd:' + session) === expandProject(project));
+  return sessionAgent(session) === agent && (agent === 'claude' || db.meta<string>('cwd:' + session) === expandProject(project));
 }
-const codexProfile = (t: Resolved) => createHash('sha256').update(JSON.stringify([t.model, t.prompt.trim()])).digest('hex');
+/** 线程指纹：换了模型 / 提示词（ACP 还有启动命令）就新开 —— 提示词只在新会话里带一次 */
+const codexProfile = (t: Resolved) => createHash('sha256')
+  .update(JSON.stringify(t.agent === 'acp' ? [t.model, t.prompt.trim(), t.acpCommand] : [t.model, t.prompt.trim()])).digest('hex');
 /** 恢复旧线程会保留原来的开发者指令。模板改动后，从新线程带入话题上下文。 */
 /**
  * 接着某个 session 问时用哪套配置。一般就是会话现在绑的模板；但定时任务单独指定了模板跑的那次（runSchedule 记了 tpl:<session>），
@@ -227,7 +234,7 @@ export function sessionScope(cfg: Scope, db: Db, session: string | undefined, ch
   return t && cfg.templates[t] ? { ...cfg, chats: { ...cfg.chats, [chatId]: t } } : cfg;
 }
 export function sameThreadProfile(db: Db, session: string, template: Resolved): boolean {
-  if (template.agent !== 'codex') return true;
+  if (template.agent === 'claude') return true;
   const saved = db.meta<string>('profile:' + session);
   return saved === codexProfile(template);
 }
@@ -605,7 +612,7 @@ const reasonText = (v: Verdict) => `${DECISION_CN[v.decision]}：${v.reason}`;
  */
 export function checkHealth(cfg: Scope, db: Db, chatId: string, project: string, e: AgentEvent, jobId: string, send: Deps['sendText']): void {
   if (e.kind !== 'init') return;
-  if (sessionAgent(e.sessionId) === 'codex') {
+  if (sessionAgent(e.sessionId) !== 'claude') {
     db.setMeta('cwd:' + e.sessionId, expandProject(project));
     db.setMeta('profile:' + e.sessionId, codexProfile(resolveChat(cfg, chatId)));
     return;

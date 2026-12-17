@@ -1178,7 +1178,7 @@ $('jobs').addEventListener('click', (e) => {
 }, true);
 
 /** 这个会话的 CC 打哪些 API 来源（按顺序，出问题换下一个）。一个都没配就跟 claude 自己的配置走 */
-const apiText = (r) => r.agent === 'codex' ? '本机 Codex App Server' : r.apis?.length ? r.apis.join(' → ') : (cfg?.ownClaude || '跟 claude 自己的配置走');
+const apiText = (r) => r.agent === 'codex' ? '本机 Codex App Server' : r.agent === 'acp' ? 'ACP：' + (r.acpCommand || '没填启动命令') : r.apis?.length ? r.apis.join(' → ') : (cfg?.ownClaude || '跟 claude 自己的配置走');
 
 /** 中栏头部那行摘要展开没有。放外面：SSE 推一次重画一次也不会自己合上 */
 let gOpen = false;
@@ -1257,7 +1257,7 @@ function renderDetail() {
   const acts = el('div', 'tacts');
   tb.append(meta, acts);
   const session = g.find((x) => x.session)?.session;
-  const t = session && !session.startsWith('codex:') ? tx.get(session) : null;
+  const t = session && !/^(codex|acp):/.test(session) ? tx.get(session) : null;
   if (t === undefined) loadTx(session);
   const turns = chatTurns(g, t && t !== 'loading' ? t.turns : []);
   const live = g.find((x) => x.status === 'running');
@@ -1612,7 +1612,7 @@ function evNode(ev, t0, open) {
   if (ev.t) n.appendChild(el('span', 'at', dur(ev.t - t0)));
 
   if (ev.kind === 'init') {
-    n.appendChild(el('div', 'evhead', 'session ' + String(ev.sessionId || '').replace(/^codex:/, '').slice(0, 8) + (ev.model ? ' · ' + ev.model : '')));
+    n.appendChild(el('div', 'evhead', 'session ' + String(ev.sessionId || '').replace(/^(codex|acp):/, '').slice(0, 8) + (ev.model ? ' · ' + ev.model : '')));
     if (ev.cwd) n.appendChild(el('div', 'evsub', ev.cwd));
     // 授权过期 / 没连上的 MCP：claude 不报错照常跑，只是少了那批工具 —— 在这儿说出来
     // pending = init 那一刻还在连，不算坏
@@ -1726,15 +1726,15 @@ function renderSide(g, turns, session, t, same) {
   const model = [...uses].reverse().find((u) => u.model)?.model || init?.model;
   let sid = null;
   if (session) {
-    const id = session.replace(/^codex:/, '');
+    const id = session.replace(/^(codex|acp):/, '');
     sid = el('code', null, id);
-    sid.title = '点一下复制，终端可用 ' + (session.startsWith('codex:') ? 'codex resume' : 'claude --resume') + ' 接着问';
+    sid.title = '点一下复制，终端可用 ' + (session.startsWith('codex:') ? 'codex resume' : session.startsWith('acp:') ? '它自己的恢复会话命令' : 'claude --resume') + ' 接着问';
     sid.onclick = () => copy(id, sid);
   }
   const bad = (init?.mcp || []).filter((m) => m.status !== 'connected' && m.status !== 'pending');
   kv(sec('运行环境'), [
     ['项目', tilde((t && t.cwd) || j.project || rr?.project || '')],
-    ['执行器', session?.startsWith('codex:') ? 'Codex' : session ? 'Claude Code' : rr && agentName(rr)],
+    ['执行器', session?.startsWith('codex:') ? 'Codex' : session?.startsWith('acp:') ? 'ACP' : session ? 'Claude Code' : rr && agentName(rr)],
     ['模型', model || rr?.model],
     ['模板', rr?.template],
     ['权限', rr && permLabel(rr)],
@@ -2012,13 +2012,19 @@ const MODE_PANE = { user: USER, bot: BOT };
  * 换执行器时按档位带过去 —— 不然 Claude 那边选的「全放开」换成 Codex 就悄悄变成了只读，反过来更糟
  */
 const LEVELS = [
-  { label: '只读', claude: 'plan', codex: 'read-only', tip: ['只查不改：读代码、查日志，不动任何文件', 'Shell 命令只能读文件。需要审批的 MCP 调用会被拒绝'] },
-  { label: '可改', claude: 'auto', codex: 'workspace-write', tip: ['常规操作直接做，危险操作会被拦下', '可改工作区文件。启用 Approve for me，需要审批的 MCP 调用和 Shell 命令由 Codex 自动审核，通过后执行'] },
-  { label: '全放开', claude: 'bypassPermissions', codex: 'danger-full-access', tip: ['不做任何确认，什么都能执行 —— 只给自己用的模板', '不进沙箱，什么命令都能跑 —— 只给自己用的模板'] },
+  { label: '只读', claude: 'plan', codex: 'read-only', acp: 'read', tip: ['只查不改：读代码、查日志，不动任何文件', 'Shell 命令只能读文件。需要审批的 MCP 调用会被拒绝',
+    '它来问权限时只批读文件、搜索、查网页，执行命令和改文件一律拒绝。它不来问就直接做的管不到，看它自己的权限设置'] },
+  { label: '可改', claude: 'auto', codex: 'workspace-write', acp: 'auto', tip: ['常规操作直接做，危险操作会被拦下', '可改工作区文件。启用 Approve for me，需要审批的 MCP 调用和 Shell 命令由 Codex 自动审核，通过后执行',
+    '切到它的 auto 模式（有的话），它自己放行安全的命令；来问的再批改文件，执行命令和删除拒绝'] },
+  { label: '全放开', claude: 'bypassPermissions', codex: 'danger-full-access', acp: 'all', tip: ['不做任何确认，什么都能执行 —— 只给自己用的模板', '不进沙箱，什么命令都能跑 —— 只给自己用的模板',
+    '它来问什么都批 —— 只给自己用的模板'] },
 ];
-const agentName = (t) => t?.agent === 'codex' ? 'Codex' : 'Claude Code';
-const engineOf = (t) => t?.agent === 'codex' ? 'codex' : 'claude';
-const permission = (t) => t?.agent === 'codex' ? (t.codexSandbox || 'read-only') : (t?.permissionMode || 'auto');
+const ENGINES = { claude: 'Claude Code', codex: 'Codex', acp: 'ACP' };
+const PERM_FIELD = { claude: 'permissionMode', codex: 'codexSandbox', acp: 'acpPermission' };
+const TIP = { claude: 0, codex: 1, acp: 2 };
+const engineOf = (t) => ENGINES[t?.agent] && t.agent !== 'claude' ? t.agent : 'claude';
+const agentName = (t) => ENGINES[engineOf(t)];
+const permission = (t) => ({ codex: t?.codexSandbox || 'read-only', acp: t?.acpPermission || 'read', claude: t?.permissionMode || 'auto' })[engineOf(t)];
 const levelOf = (t) => LEVELS.find((l) => l[engineOf(t)] === permission(t));
 const permLabel = (t) => levelOf(t)?.label || permission(t);
 const isReadOnly = (t) => levelOf(t) === LEVELS[0];
@@ -3166,26 +3172,30 @@ function paneTemplate(head, body, name) {
 
   // 基本
   const b1 = blk('基本');
-  const codex = t.agent === 'codex';
+  const codex = t.agent === 'codex', acp = t.agent === 'acp';
   const engine = el('div', 'seg2');
   engine.setAttribute('role', 'group'); engine.setAttribute('aria-label', '模板执行器');
-  for (const [value, label] of [['claude', 'Claude Code'], ['codex', 'Codex']]) {
+  for (const [value, label] of Object.entries(ENGINES)) {
     const button = el('button', null, label);
     button.setAttribute('aria-pressed', String((t.agent || 'claude') === value));
     button.onclick = () => {
       if ((t.agent || 'claude') === value) return;
       const original = saved.templates[renamed[name] || name];
       const level = levelOf(t) || LEVELS[0];   // 认不出的（手改的 manual 之类）按只读带过去，宁紧勿松
-      setOr(t, 'agent', value === 'codex' ? 'codex' : undefined);
+      setOr(t, 'agent', value === 'claude' ? undefined : value);
       setOr(t, 'model', (original?.agent || 'claude') === value ? original?.model : undefined);
-      // 权限按档位带过去；另一边的字段删掉，免得 config.json 里留个不生效的「全放开」
-      if (value === 'codex') { delete t.permissionMode; setOr(t, 'codexSandbox', level.codex === 'read-only' ? undefined : level.codex); }
-      else { delete t.codexSandbox; delete t.codexEffort; delete t.codexTier; t.permissionMode = level.claude; }
+      // 权限按档位带过去；别的执行器的字段删掉，免得 config.json 里留个不生效的「全放开」
+      for (const k of ['permissionMode', 'codexSandbox', 'codexEffort', 'codexTier', 'acpPermission']) delete t[k];
+      if (value !== 'acp') delete t.acpCommand;
+      if (value === 'claude') t.permissionMode = level.claude;
+      else if (value === 'codex') setOr(t, 'codexSandbox', level.codex === 'read-only' ? undefined : level.codex);
+      else setOr(t, 'acpPermission', level.acp === 'read' ? undefined : level.acp);
       touch(); rerenderPane();
     };
     engine.appendChild(button);
   }
-  b1.appendChild(row('执行器', engine, codex ? '走本机 Codex App，模型留空用 Codex 自己的配置' : undefined));
+  b1.appendChild(row('执行器', engine, codex ? '走本机 Codex App，模型留空用 Codex 自己的配置'
+    : acp ? '走 ACP 协议，接别的 harness（比如 agy acp）：用它自己的登录、模型和 MCP' : undefined));
   const projHint = el('p', 'hint');
   const syncProj = () => {
     projHint.className = 'hint' + (t.project ? '' : ' bad');
@@ -3193,7 +3203,18 @@ function paneTemplate(head, body, name) {
   };
   const proj = projPicker(t.project || '', (v) => { setOr(t, 'project', v); syncProj(); touch(); });
   syncProj();
-  if (codex) {
+  if (acp) {
+    const cmd = el('input'); cmd.value = t.acpCommand || ''; cmd.placeholder = '比如 agy acp'; cmd.spellcheck = false;
+    cmd.setAttribute('aria-label', 'ACP 启动命令');
+    const ch = el('p', 'hint');
+    const syncCmd = () => { ch.className = 'hint' + (t.acpCommand ? '' : ' bad'); ch.textContent = t.acpCommand ? '每次作业起一个进程，在项目目录里跑；参数里不能带空格' : '还没填，用这个模板的会话跑不了'; };
+    cmd.oninput = () => { setOr(t, 'acpCommand', cmd.value.trim()); syncCmd(); touch(); };
+    syncCmd();
+    const mi = el('input'); mi.value = t.model || ''; mi.placeholder = '留空用它自己的默认'; mi.spellcheck = false;
+    mi.setAttribute('aria-label', 'ACP 模型');
+    mi.oninput = () => { setOr(t, 'model', mi.value.trim()); touch(); };
+    b1.append(row('项目', proj, projHint), row('启动命令', cmd, ch), row('模型', mi, '填它报的模型 id（它的模型配置项里的值），设不上会报错'));
+  } else if (codex) {
     b1.append(row('项目', proj, projHint), codexModelFields(t.model || '', t.codexEffort || '', t.codexTier || '', true, codexBusy || !codexData, (model, effort, tier) => {
       setOr(t, 'model', model); setOr(t, 'codexEffort', effort); setOr(t, 'codexTier', tier); touch();
     }));
@@ -3232,7 +3253,7 @@ function paneTemplate(head, body, name) {
   const seg = el('div', 'seg2'); seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', '权限');
   const permHint = el('p', 'hint');
   const eng = engineOf(t), cur = permission(t);
-  const opts = LEVELS.map((l) => [l[eng], l.label, l.tip[eng === 'codex' ? 1 : 0]]);
+  const opts = LEVELS.map((l) => [l[eng], l.label, l.tip[TIP[eng]]]);
   if (!levelOf(t)) opts.push([cur, cur, '手改 config.json 写的值']);
   const syncPerm = () => {
     const m = permission(t);
@@ -3242,7 +3263,7 @@ function paneTemplate(head, body, name) {
   };
   for (const [v, label] of opts) {
     const btn = el('button', null, label); btn.dataset.v = v; btn.type = 'button';
-    btn.onclick = () => { t[codex ? 'codexSandbox' : 'permissionMode'] = v; if (codex && v === 'read-only') delete t.codexSandbox; syncPerm(); touch(); };
+    btn.onclick = () => { t[PERM_FIELD[eng]] = v; if (v === LEVELS[0][eng] && eng !== 'claude') delete t[PERM_FIELD[eng]]; syncPerm(); touch(); };
     seg.appendChild(btn);
   }
   syncPerm();
@@ -3289,12 +3310,12 @@ function paneTemplate(head, body, name) {
   // 高级
   const adv = el('details', 'adv'); adv.open = advOpen;
   adv.ontoggle = () => { advOpen = adv.open; };
-  const set = [!codex && t.claudeSettings && 'CC settings', !codex && t.claudeArgs && '额外参数', t.self && '处理自己的消息'].filter(Boolean);
-  const sm = el('summary'); sm.append(el('span', null, '高级'), el('small', null, set.length ? '已设：' + set.join('、') : codex ? '自测' : 'Claude Code settings、额外参数、自测'));
+  const set = [eng === 'claude' && t.claudeSettings && 'CC settings', eng === 'claude' && t.claudeArgs && '额外参数', t.self && '处理自己的消息'].filter(Boolean);
+  const sm = el('summary'); sm.append(el('span', null, '高级'), el('small', null, set.length ? '已设：' + set.join('、') : eng !== 'claude' ? '自测' : 'Claude Code settings、额外参数、自测'));
   adv.appendChild(sm);
   const ab = el('div', 'advbody');
 
-  if (!codex) {
+  if (eng === 'claude') {
 
     const cs = el('textarea'); cs.rows = 5; cs.spellcheck = false;
     cs.value = t.claudeSettings ? JSON.stringify(t.claudeSettings, null, 2) : '';
@@ -3645,10 +3666,10 @@ function tplSelect(v) {
 function tplNote(name, p) {
   const t = cfg.templates[name];
   if (!t) { p.className = 'hint bad'; p.textContent = '这个模板已经删了，跑不了'; return; }
-  const codexLevel = t.agent === 'codex' && levelOf(t);
-  p.className = 'hint' + (codexLevel === LEVELS[0] ? ' bad' : '');
+  const lv = engineOf(t) !== 'claude' && levelOf(t);
+  p.className = 'hint' + (lv === LEVELS[0] ? ' bad' : '');
   p.textContent = [agentName(t), permLabel(t), t.project ? '在 ' + projName(t.project) + ' 里跑' : '没配项目，跑不了'].join(' · ')
-    + (codexLevel ? '。' + codexLevel.tip[1] : '');
+    + (lv ? '。' + lv.tip[TIP[engineOf(t)]] : '');
 }
 
 /** 新建 / 编辑定时任务。会话是定的（从哪个会话点进来就是哪个），保存即生效 */

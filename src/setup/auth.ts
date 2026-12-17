@@ -852,7 +852,7 @@ export function judgeless(cfg: Pick<Config, 'templates' | 'apis' | 'decisionApi'
 
 export async function sections(cfg: Config): Promise<Section[]> {
   const templates = routingTemplates(cfg);
-  const claude = templates.some((t) => t.agent !== 'codex');
+  const claude = templates.some((t) => !t.agent || t.agent === 'claude');
   const model: Section = claude || (templates.some((t) => t.judge) && !decisionTarget(cfg.decisionApi)) ? modelSection(cfg) : {
     id: 'model', title: '模型', checks: [],
   };

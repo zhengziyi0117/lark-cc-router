@@ -201,11 +201,11 @@ function assemble(s: CardInput, text: string, process: string): any {
   // 最底下一行：哪个引擎 · 耗时 · 用量 · session（想接着问的人可以 --resume 它，不用从零重查）
   const end = s.status !== 'running';
   const foot = [
-    s.session && (s.session.startsWith('codex:') ? 'Codex' : 'Claude Code'),
+    s.session && (s.session.startsWith('codex:') ? 'Codex' : s.session.startsWith('acp:') ? 'ACP' : 'Claude Code'),
     end && s.ms && dur(s.ms),
     end && s.ctx && `上下文 ${tok(s.ctx)}`,
     end && s.out && `输出 ${tok(s.out)}`,
-    s.session && 'session ' + s.session.replace(/^codex:/, ''),
+    s.session && 'session ' + s.session.replace(/^(codex|acp):/, ''),
   ].filter(Boolean).join(' · ');
   if (foot) elements.push({ tag: 'markdown', text_size: 'notation', content: `<font color='grey'>${esc(foot)}</font>` });
 

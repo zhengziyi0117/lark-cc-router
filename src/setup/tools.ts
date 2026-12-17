@@ -75,7 +75,7 @@ gitBashEnv();
 
 export async function sections(cfg: Config): Promise<Section[]> {
   gitBashEnv();
-  const agents = new Set(routingTemplates(cfg).map((t) => t.agent === 'codex' ? 'codex' : 'claude'));
+  const agents = new Set(routingTemplates(cfg).filter((t) => t.agent !== 'acp').map((t) => t.agent === 'codex' ? 'codex' : 'claude'));
   if (/^wss?:\/\//.test(process.env.LCR_CODEX_ENDPOINT || '')) agents.delete('codex');
   const required: Tool[] = ['lark-cli', ...agents, 'git'];
   return [{ id: 'tools', title: '工具', checks: await Promise.all(required.map(detect)) }];

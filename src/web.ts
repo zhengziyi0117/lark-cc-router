@@ -287,7 +287,7 @@ function modeView(cfg: Config, mode: ModeName) {
 export function editorConfig(cfg: Config) {
   return {
     templates: cfg.templates,
-    usesClaude: routingTemplates(cfg).some((t) => t.agent !== 'codex'),
+    usesClaude: routingTemplates(cfg).some((t) => !t.agent || t.agent === 'claude'),
     /** API 来源（令牌只说有没有）。在设置的「API」页改 */
     apis: cfg.apis.map(publicApi),
     /** 可选：Google Gemini Decisions API（密钥只说有没有） */
@@ -628,6 +628,11 @@ function explain(body: any, res: ServerResponse, cfg: Config): void {
 export interface Line { k: string; v: string; bad?: boolean; code?: boolean }
 const PERM_CN: Record<string, string> = { plan: '只读', auto: '可改', bypassPermissions: '全放开', 'read-only': '只读', 'workspace-write': '可改', 'danger-full-access': '全放开' };
 const TIER_CN: Record<string, string> = { default: '标准', priority: 'Fast' };
+const ACP_PERM: Record<string, string> = {
+  read: '只读：只批读文件、搜索、查网页，执行命令和改文件的请求一律拒绝（它不来问就直接做的，管不到）',
+  auto: '可改：切到它的 auto 模式（有的话），再批改文件；执行命令和删除的请求拒绝',
+  all: '全放开：它来问什么都批',
+};
 const hhmm = (t: number) => new Date(t).toTimeString().slice(0, 5);
 
 /**
@@ -644,7 +649,11 @@ export function explainTemplate(cfg: Config, draft: unknown): Line[] {
 
   const path = r.project && expandProject(r.project);
   add('项目', !path ? '没选：用这个模板的会话不会跑' : existsSync(path) ? path : `${path}（不存在）`, !path || !existsSync(path));
-  if (r.agent === 'codex') {
+  if (r.agent === 'acp') {
+    add('执行器', r.acpCommand ? `ACP：${r.acpCommand}，用它自己的登录和 MCP，不走「API 来源」` : 'ACP：没填启动命令，跑不了', !r.acpCommand);
+    add('权限', ACP_PERM[r.acpPermission ?? 'read']);
+    add('模型', r.model || '跟随它自己的默认');
+  } else if (r.agent === 'codex') {
     add('执行器', 'Codex：用本机 Codex 自己的登录、模型和 MCP，不走「API 来源」');
     add('权限', `${PERM_CN[r.codexSandbox]}（${r.codexSandbox} 沙箱）`);
     if (r.codexSandbox === 'workspace-write') add('审批', '启用 Approve for me，需要审批的 MCP 调用和 Shell 命令由 Codex 自动审核，通过后执行');

@@ -20,7 +20,7 @@ export interface CodexOptions {
 export type Steer = (prompt: string, images: string[]) => Promise<boolean>;
 
 const SANDBOX_POLICY: Record<CodexSandbox, string> = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' };
-export const sessionAgent = (session: string): Agent => session.startsWith('codex:') ? 'codex' : 'claude';
+export const sessionAgent = (session: string): Agent => session.startsWith('codex:') ? 'codex' : session.startsWith('acp:') ? 'acp' : 'claude';
 const input = (prompt: string, images: string[]) => [
   { type: 'text', text: prompt }, ...images.map((path) => ({ type: 'localImage', path })),
 ];
