@@ -4,8 +4,14 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { authUrl, front, mcpState, parseMcpList, routes, searchAvailable, skillsIn, syncableSettings, terminalScript, why } from './auth.ts';
-import { mainApp } from '../lark.ts';
+
+// 换应用之类的路由存完会从 config.json 重读一遍（publish）。HOME_DIR 在 config.ts 加载时就定了，
+// 先指到临时目录再动态 import：不然读的是仓库根上本机那份真配置 —— CI 上没有这个文件，测试就挂了
+const home = mkdtempSync(join(tmpdir(), 'lcr-auth-'));
+process.env.LCR_HOME = home;
+writeFileSync(join(home, 'config.json'), '{}');
+const { authUrl, front, mcpState, parseMcpList, routes, searchAvailable, skillsIn, syncableSettings, terminalScript, why } = await import('./auth.ts');
+const { mainApp } = await import('../lark.ts');
 
 /** 真机上 `claude mcp list` 的样子（插件的 + claude.ai 连接器 + 几种状态，Windows 是 \r\n） */
 const SAMPLE = [
