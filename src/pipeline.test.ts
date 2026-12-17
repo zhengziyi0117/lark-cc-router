@@ -6,10 +6,10 @@ import { join } from 'node:path';
 import {
   apiHealth,
   anchorOf, claudeArgsFor, drain, stopJob, imageKeys, investigate, isForMe, isSkip, shouldOpenThread, sinceFor, onBotMessage, rerunMessage, closeOrphans,
-  runSchedule, runTest, NOTIFY_CRITERIA, type Deps,
+  isNewTopic, pollOncall, runSchedule, runTest, NOTIFY_CRITERIA, type Deps,
 } from './pipeline.ts';
 import { readFileSync, statSync, existsSync } from 'node:fs';
-import type { Message } from './lark.ts';
+import { pinApp, type Message } from './lark.ts';
 import type { AgentEvent, RunOptions, RunResult } from './agent.ts';
 import type { Verdict } from './judge.ts';
 import type { Config, Scope } from './config.ts';
@@ -694,9 +694,148 @@ test('后台终止：只掐点的那个，卡片收成「已手动停止」；�
   assert.equal(stopJob('om_w'), false, '收完尾就不在了');
 });
 
+/* ---------- oncall 群：新话题不用 @ 也回 ---------- */
+
+const topic = (o: Partial<Message> = {}) => msg({ message_id: 'om_root', thread_id: 'omt_r', thread_message_position: '-1', mentions: [], msg_type: 'post', content: '订单 123 帮忙看下', ...o });
+
+test('新话题：真人发的话题根才算；回复、聊天行、机器人、撤回的、借真人身份发的卡片都不算', () => {
+  assert.equal(isNewTopic(topic(), ME, false), true);
+  assert.equal(isNewTopic(topic({ thread_message_position: '0' }), ME, false), false, '话题里的回复');
+  assert.equal(isNewTopic(msg({ mentions: [] }), ME, false), false, '普通群的聊天行没有话题位置');
+  assert.equal(isNewTopic(topic({ sender: { id: 'cli_x', sender_type: 'app' } }), ME, false), false);
+  assert.equal(isNewTopic(topic({ deleted: true }), ME, false), false);
+  assert.equal(isNewTopic(topic({ msg_type: 'interactive' }), ME, true), false);
+  const mine = { id: ME, sender_type: 'user' };
+  assert.equal(isNewTopic(topic({ sender: mine }), ME, false), false);
+  assert.equal(isNewTopic(topic({ sender: mine }), ME, true), true, '模板开了 self 就算');
+});
+
+test('新话题的前缀：对上一个就算，开头的 @谁 / 换行 / <p> / 链接括号跳过；空着全回', () => {
+  const hit = (content: string, prefixes: string, mentions = [{ id: 'ou_o', name: 'Oncall' }]) => isNewTopic(topic({ content, mentions }), ME, false, prefixes);
+  assert.equal(hit('随便说点啥', ''), true);
+  assert.equal(hit('随便说点啥', ' ，, '), true, '只有逗号 = 没填');
+  assert.equal(hit('订单：123', '【线上】，订单'), true, '中文逗号也行');
+  assert.equal(hit('@Oncall \n订单：123', '订单'), true);
+  assert.equal(hit('<p>@Oncall </p><p>订单：</p>', '订单'), true);
+  assert.equal(hit('[https://iquality.example.com/x](https://…)', 'HTTPS://iquality'), true);
+  assert.equal(hit('[求助] 挂了', '[求助]'), true, '前缀自己带括号也对得上');
+  assert.equal(hit('帮忙看下订单', '订单'), false, '在中间不算');
+});
+
+/** 跑一轮 oncall，等起的作业都收完尾 */
+async function oncallRound(cfg: Config, dbs: { user: Db; bot: Db }, msgs: Message[], f: ReturnType<typeof fake>) {
+  const asked: { id: string; since?: number }[] = [];
+  await pollOncall(cfg, new Pool(3), dbs, async (id, _n, since) => { asked.push({ id, since }); return [...msgs]; }, f.deps);
+  for (let i = 0; i < 50 && dbs.bot.recent().some((r) => r.status === 'running'); i++) await tick();
+  return asked;
+}
+const answering = () => fake(async (o) => { emit(o, { kind: 'init', sessionId: 's' }, { kind: 'text', text: '结论' }); return { text: '结论', ok: true, sessionId: 's' }; });
+/** 机器人只开了 oc_on 这一个群 */
+const oncallCfg = (oncall?: Record<string, string>): Config => {
+  const c = fullCfg('oc_me');
+  Object.assign(c.bot, { allGroups: false, chats: { oc_on: '' }, oncall });
+  return c;
+};
+
+test('oncall：新话题机器人回一次，下一轮不重复；前缀对不上的不回；标记落库；没开的群不拉', async () => {
+  const dbs = { user: tmpDb(), bot: tmpDb() }, f = answering();
+  assert.deepEqual(await oncallRound(oncallCfg(), dbs, [topic()], f), [], '没开 oncall 一个群都不拉');
+  const cfg = oncallCfg({ oc_on: '订单', oc_off: '' });   // oc_off 没开自动回：不算
+  assert.deepEqual((await oncallRound(cfg, dbs, [topic(), topic({ message_id: 'om_none', content: '早' })], f)).map((a) => a.id), ['oc_on']);
+  await oncallRound(cfg, dbs, [topic()], f);
+  assert.deepEqual([f.replies, f.threaded], [['om_root'], [true]], '回一次，回在话题里');
+  assert.equal(dbs.bot.get('om_root')?.oncall, true);
+  cfg.bot.on = false;
+  assert.deepEqual(await oncallRound(cfg, dbs, [], f), [], '@机器人 关着就不拉');
+});
+
+test('oncall：应用有「获取群组中所有消息」时新话题是推过来的，马上接；扫描再看到不重复。别的群、回复、不归它管的一次调用都不发', async () => {
+  pinApp('cli_app');
+  try {
+    const cfg = oncallCfg({ oc_on: '订单' }), dbs = { user: tmpDb(), bot: tmpDb() }, f = answering();
+    const asked: string[] = [];
+    let got: Message = topic();
+    f.deps.getMessage = async (id) => { asked.push(id); return { ...got, message_id: id }; };
+    const push = (message_id: string, o: object = {}) =>
+      onBotMessage(cfg, new Pool(3), dbs.bot, botEv({ message_id, chat_id: 'oc_on', mentions: [], thread_id: 'omt_r', ...o }), BOT, f.deps);
+    await push('om_p1');
+    assert.deepEqual([dbs.bot.get('om_p1')?.oncall, dbs.bot.get('om_p1')?.bot], [true, 'cli_app']);
+    await oncallRound(cfg, dbs, [topic({ message_id: 'om_p1' })], f);
+    assert.equal(f.calls.length, 1, '扫描又看到，不回两遍');
+
+    asked.length = 0;
+    await push('om_r', { root_id: 'om_p1', reply_to: 'om_p1' });
+    await push('om_off', { chat_id: 'oc_other' });
+    cfg.bot.apps = { oc_on: 'cli_b' };
+    await push('om_notmine');
+    delete cfg.bot.apps;
+    assert.deepEqual(asked, []);
+
+    got = topic({ content: '早上好' }); await push('om_chat');
+    got = topic({ sender: { id: ME, sender_type: 'user' } }); await push('om_mine');
+    got = topic({ thread_message_position: undefined }); await push('om_line');
+    assert.equal(asked.length, 3);
+    assert.equal(f.calls.length, 1, '前缀对不上、我自己发的、不是话题的都不接');
+  } finally {
+    pinApp('');
+    delete process.env.LARKSUITE_CLI_PROFILE;
+  }
+});
+
+test('oncall、定时任务没人 @：由群指定的机器人发，没指定的用主应用的；发给我自己的也用主应用的', async () => {
+  pinApp('cli_main');
+  try {
+    const cfg = oncallCfg({ oc_on: '' }), dbs = { user: tmpDb(), bot: tmpDb() }, f = answering();
+    await oncallRound(cfg, dbs, [topic({ message_id: 'om_o1' })], f);
+    cfg.bot.apps = { oc_on: 'cli_b' };
+    await oncallRound(cfg, dbs, [topic({ message_id: 'om_o2' })], f);
+    assert.deepEqual(['om_o1', 'om_o2'].map((id) => dbs.bot.get(id)?.bot), ['cli_main', 'cli_b']);
+    const t = { on: true, cron: '* * * * *', template: 't', prompt: 'x' };
+    const ran = async (s: object) => {
+      const id = runSchedule(cfg, new Pool(3), dbs.bot, { name: JSON.stringify(s), ...t, ...s }, f.deps)!;
+      for (let i = 0; i < 50 && dbs.bot.get(id)?.status === 'running'; i++) await tick();
+      return dbs.bot.get(id)?.bot;
+    };
+    assert.equal(await ran({ mode: 'bot', chatId: 'oc_on' }), 'cli_b');
+    await new Promise((r) => setTimeout(r, 2));   // 作业 id 是毫秒时间戳
+    assert.equal(await ran({ mode: 'bot' }), 'cli_main');
+  } finally {
+    pinApp('');
+    delete process.env.LARKSUITE_CLI_PROFILE;
+  }
+});
+
+test('oncall：@我 那条路已经接过的不再回；一接到就发卡片，判了不回的一张都不发', async () => {
+  const cfg = oncallCfg({ oc_on: '' }), dbs = { user: tmpDb(), bot: tmpDb() };
+  dbs.user.claim({ msgId: 'om_done', chatId: 'oc_on', who: '', q: '' });
+  const s = fake(async () => { await tick(); assert.deepEqual(s.replies, ['om_fast'], '模型还没开口，卡片已经发了'); return { text: '好', ok: true }; });
+  await oncallRound(cfg, dbs, [topic({ message_id: 'om_done' }), topic({ message_id: 'om_fast' })], s);
+  assert.equal(s.calls.length, 1);
+  withJudge(cfg);
+  s.judge({ decision: 'skip', reason: '闲聊' });
+  await oncallRound(cfg, dbs, [topic({ message_id: 'om_chat' })], s);
+  assert.deepEqual(s.replies, ['om_fast']);
+  assert.equal(dbs.bot.get('om_chat')?.status, 'skipped');
+});
+
+test('oncall：读到哪了按群记；拉失败不往前推；关掉再开从现在开始', async () => {
+  const cfg = oncallCfg({ oc_on: '' }), dbs = { user: tmpDb(), bot: tmpDb() }, f = answering();
+  const at = () => dbs.bot.meta<Record<string, number>>('oncall')!.oc_on;
+  dbs.bot.setMeta('oncall', { oc_on: 1 });
+  const [{ since }] = await oncallRound(cfg, dbs, [], f);
+  assert.ok(Date.now() - since! <= 60 * 60_000 + 1000, '停机很久最多回看 1 小时');
+  const before = Date.now() - 5000;
+  dbs.bot.setMeta('oncall', { oc_on: before });
+  await pollOncall(cfg, new Pool(3), dbs, async () => { throw new Error('网络'); }, f.deps);
+  assert.equal(at(), before);
+  cfg.bot.oncall = {};
+  await oncallRound(cfg, dbs, [], f);
+  assert.equal(at(), undefined);
+});
+
 /* ---------- @机器人 ---------- */
 
-const BOT = { name: 'zzy测试', ids: ['cli_app', 'ou_bot_open'] };
+const BOT = { name: 'zzy测试', app: 'cli_app', ids: ['cli_app', 'ou_bot_open'] };
 /** 长连接推过来的事件长这样（lark-cli 的 im.message.receive_v1） */
 const botEv = (o: Record<string, unknown> = {}) => ({
   message_id: 'om_b', chat_id: 'oc_bg', chat_type: 'group', content: '@zzy测试 看下这个 trace',
@@ -722,7 +861,7 @@ test('@机器人：一收到就发卡片（不等模型开口），init 之后�
   assert.equal(db.recent(1)[0].who, '张三', '事件里没名字，mget 补上');
 });
 
-test('@机器人：群里只认 @它的（@所有人 / @别人 不算），私聊每条都算，别的机器人不算，关着就不收', async () => {
+test('@机器人：群里只认 @它的（@所有人 / @别人 不算），私聊默认也要 @（可以设成每条都回），别的机器人不算，关着就不收', async () => {
   const runs = async (ev: object, cfg = fullCfg('oc_x')) => {
     const f = fake(async (o) => { emit(o, { kind: 'init', sessionId: 's' }); return { text: '好', ok: true }; });
     await onBotMessage(cfg, new Pool(3), tmpDb(), ev, BOT, f.deps);
@@ -732,7 +871,11 @@ test('@机器人：群里只认 @它的（@所有人 / @别人 不算），私�
   assert.equal(await runs(botEv({ mentions: [{ id: 'ou_bot_open' }] })), 1, 'open_id 写法也认');
   assert.equal(await runs(botEv({ mentions: [] })), 0, '@所有人 在 mentions 里没有它');
   assert.equal(await runs(botEv({ mentions: [{ id: 'ou_someone' }] })), 0);
-  assert.equal(await runs(botEv({ chat_type: 'p2p', mentions: [] })), 1, '私聊找它就是要它回');
+  assert.equal(await runs(botEv({ chat_type: 'p2p', mentions: [] })), 0, '私聊默认也要 @ 它，不然每句闲聊都起一次');
+  assert.equal(await runs(botEv({ chat_type: 'p2p' })), 1);
+  const noAt = fullCfg('oc_x'); noAt.bot.trigger = 'any';
+  assert.equal(await runs(botEv({ chat_type: 'p2p', mentions: [] }), noAt), 1, '触发方式「有消息就回」：私聊每条都回');
+  assert.equal(await runs(botEv({ mentions: [] }), noAt), 0, '群里照样要 @');
   assert.equal(await runs(botEv({ sender_type: 'bot' })), 0);
   const off = fullCfg('oc_x'); off.bot.on = false;
   assert.equal(await runs(botEv(), off), 0);
@@ -741,7 +884,22 @@ test('@机器人：群里只认 @它的（@所有人 / @别人 不算），私�
   const one = fullCfg('oc_x'); one.bot.allGroups = false; one.bot.allP2p = false; one.bot.chats = { oc_mine: '' };
   assert.equal(await runs(botEv({ chat_id: 'oc_mine' }), one), 1);
   assert.equal(await runs(botEv({ chat_id: 'oc_other' }), one), 0);
-  assert.equal(await runs(botEv({ chat_type: 'p2p', mentions: [] }), one), 0);
+  assert.equal(await runs(botEv({ chat_type: 'p2p' }), one), 0, '私聊没整类放开，@ 了也不回');
+});
+
+test('@机器人：群指定了用哪个就只有它回，没指定的 @ 谁谁回，私聊不受影响；哪个接的记进库', async () => {
+  const B = { name: '排查助手', app: 'cli_b', ids: ['cli_b', 'ou_b'] };
+  const cfg = fullCfg('oc_x'), db = tmpDb(), f = answering();
+  cfg.bot.apps = { oc_b: 'cli_b' };
+  const at = (me: typeof BOT, message_id: string, chat_id: string, o: object = {}) =>
+    onBotMessage(cfg, new Pool(3), db, botEv({ message_id, chat_id, mentions: [{ id: me.app }], ...o }), me, f.deps);
+  await at(BOT, 'om_a_in_b', 'oc_b');
+  assert.equal(db.get('om_a_in_b'), undefined, '指定了排查助手，@ 另一个不回');
+  await at(B, 'om_b_in_b', 'oc_b');
+  await at(BOT, 'om_a_free', 'oc_free');
+  await at(B, 'om_b_free', 'oc_free');
+  await at(BOT, 'om_a_p2p', 'oc_p', { chat_type: 'p2p' });
+  assert.deepEqual(['om_b_in_b', 'om_a_free', 'om_b_free', 'om_a_p2p'].map((id) => db.get(id)?.bot), ['cli_b', 'cli_app', 'cli_b', 'cli_app']);
 });
 
 test('@机器人：追问不用按钮 —— 群里话题里再 @它、私聊引用它的卡片，都接着同一个 session', async () => {
@@ -752,7 +910,7 @@ test('@机器人：追问不用按钮 —— 群里话题里再 @它、私聊引
   const cfg = fullCfg('oc_x');
   await onBotMessage(cfg, new Pool(3), db, botEv({ message_id: 'om_q1' }), BOT, f.deps);
   await onBotMessage(cfg, new Pool(3), db, botEv({ message_id: 'om_q2', thread_id: 'omt_b' }), BOT, f.deps);
-  await onBotMessage(cfg, new Pool(3), db, botEv({ message_id: 'om_q3', chat_type: 'p2p', mentions: [], reply_to: 'card-om_q1' }), BOT, f.deps);
+  await onBotMessage(cfg, new Pool(3), db, botEv({ message_id: 'om_q3', chat_type: 'p2p', reply_to: 'card-om_q1' }), BOT, f.deps);
   assert.deepEqual(f.calls.map(resumeOf), [undefined, 's1', 's1']);
 });
 

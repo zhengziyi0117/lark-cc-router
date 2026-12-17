@@ -1,6 +1,6 @@
 {
   "name": "lark-cc-router",
-  "version": "0.2.17",
+  "version": "0.2.18",
   "private": true,
   "type": "module",
   "description": "飞书群里有人 @我 → Claude Code 全权限排查 → 以我本人身份在话题里流式回一张卡片",
@@ -17,8 +17,8 @@
     "dist:mac": "electron-builder --mac",
     "dist:win": "electron-builder --win",
     "dist": "electron-builder --mac --win",
-    "release": "npm version patch && git push --follow-tags && npm run release:github",
-    "release:github": "git branch -f release $(GIT_AUTHOR_NAME=zhengziyi0117 GIT_AUTHOR_EMAIL=91662408+zhengziyi0117@users.noreply.github.com GIT_COMMITTER_NAME=zhengziyi0117 GIT_COMMITTER_EMAIL=91662408+zhengziyi0117@users.noreply.github.com git commit-tree HEAD^{tree} -p release -m $(git describe --tags --abbrev=0)) && git push github release"
+    "release": "[ \"$(git branch --show-current)\" = \"main\" ] || { echo '错误：禁止从非 main 分支发公开版（当前在 internal）'; exit 1; } && npm version patch && git push --follow-tags && npm run release:github",
+    "release:github": "[ \"$(git branch --show-current)\" = \"main\" ] || { echo '错误：禁止从非 main 分支推送公开 github/release'; exit 1; } && git branch -f release $(GIT_AUTHOR_NAME=zhengziyi0117 GIT_AUTHOR_EMAIL=91662408+zhengziyi0117@users.noreply.github.com GIT_COMMITTER_NAME=zhengziyi0117 GIT_COMMITTER_EMAIL=91662408+zhengziyi0117@users.noreply.github.com git commit-tree HEAD^{tree} -p release -m $(git describe --tags --abbrev=0)) && git push github release"
   },
   "dependencies": {
     "marked": "^18.1.1",

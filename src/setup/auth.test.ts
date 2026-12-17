@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { authUrl, front, mcpState, parseMcpList, routes, searchAvailable, skillsIn, syncableSettings, terminalScript, why } from './auth.ts';
+import { mainApp } from '../lark.ts';
 
 /** 真机上 `claude mcp list` 的样子（插件的 + claude.ai 连接器 + 几种状态，Windows 是 \r\n） */
 const SAMPLE = [
@@ -159,7 +160,9 @@ test('飞书：换应用后「我」清空（停下来等重新扫码）；重�
   // 假 lark-cli：config init 成功；login 先给设备码、再等扫码（直接成功）；auth status 报新登的那个人
   writeFileSync(join(dir, 'lark-cli'), `#!/bin/sh
 case "$*" in
-  "config init"*) cat >/dev/null; echo '{"ok":true}' ;;
+  "profile list") echo '[{"name":"老名字","appId":"cli_old"}]' ;;
+  "profile use"*) echo "$*" >> "${dir}/log" ;;
+  "config init"*) cat >/dev/null; echo "$*" >> "${dir}/log"; echo '{"ok":true}' ;;
   *"--no-wait"*) echo '{"device_code":"d1","verification_url":"https://example.com/v","expires_in":60}' ;;
   *"--device-code"*) echo '{"ok":true}' ;;
   "auth status"*) echo '{"identities":{"user":{"openId":"ou_new","scope":""}}}' ;;
@@ -172,12 +175,19 @@ esac
     const cfg = { me: 'ou_old' } as any;
     assert.deepEqual(await routes['POST /api/setup/lark/app']({ appId: 'cli_x', appSecret: 's' }, { cfg }), { ok: true });
     assert.equal(cfg.me, '');
+    await routes['POST /api/setup/lark/app']({ appId: 'cli_old', appSecret: 's' }, { cfg });
+    assert.deepEqual(readFileSync(join(dir, 'log'), 'utf8').trim().split('\n'), [
+      'config init --name cli_x --app-id cli_x --app-secret-stdin', 'profile use cli_x',
+      'config init --name 老名字 --app-id cli_old --app-secret-stdin', 'profile use cli_old',
+    ], '不带 --name 会把别的机器人一起清掉；配过的用原来的名字');
+    assert.equal(mainApp(), 'cli_old');
     const r: any = await routes['POST /api/setup/lark/login']({}, { cfg });
     assert.equal(r.url, 'https://example.com/v');
     for (let i = 0; i < 100 && cfg.me !== 'ou_new'; i++) await new Promise((res) => setTimeout(res, 20));
     assert.equal(cfg.me, 'ou_new');
   } finally {
     if (prev === undefined) delete process.env.LCR_LARK_CLI; else process.env.LCR_LARK_CLI = prev;
+    delete process.env.LARKSUITE_CLI_PROFILE;
   }
 });
 

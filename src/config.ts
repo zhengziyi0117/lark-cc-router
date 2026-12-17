@@ -193,7 +193,25 @@ export interface Mode {
    */
   allP2p: boolean;
   allGroups: boolean;
+  /**
+   * **只有 @机器人 用**。oncall 群：新开的话题没 @ 机器人也回（见 pipeline 的 pollOncall）。会话本来就开着才生效，模板跟它走。
+   * 会话 id → 只回以这些开头的话题，逗号隔开（"订单,【线上】"）；空串 = 新话题全回
+   */
+  oncall?: Record<string, string>;
+  /**
+   * **只有 @机器人 用**。群 id → 这个群用哪个机器人（飞书 appId，得先在 lark-cli 里配好）：@ 它才回，oncall 新话题、定时任务也由它发。
+   * 没指定的群：@ 了哪个就哪个回，没人 @ 的（oncall、定时任务）用主应用的。出现在这里的应用都会连上
+   */
+  apps?: Record<string, string>;
+  /**
+   * **只有 @机器人 用**。触发方式：`any` = 私聊里有消息就回（每条都起一次）；不填 = 要 @ 它才回（默认）。
+   * 群里一直要 @，没 @ 也回的只有 oncall 群的新话题（oncall）
+   */
+  trigger?: 'any';
 }
+
+/** 这个群归不归这个机器人回：没指定 = 谁被 @ 谁回 */
+export const botOwns = (cfg: { bot: Mode }, app: string, chatId: string): boolean => (cfg.bot.apps?.[chatId] ?? app) === app;
 
 /** 服务级。这里**不该出现**任何跟"查什么"有关的东西 */
 export interface Config {
@@ -206,7 +224,7 @@ export interface Config {
   templates: Record<string, Template>;
   /** @我：搜索"@我"的消息，以我本人身份回 */
   user: Mode;
-  /** @机器人：长连接收机器人的消息（群里 @它 / 私聊它），以机器人身份回，卡片流式打字 */
+  /** @机器人：长连接收机器人的消息（群里、私聊里 @它），以机器人身份回，卡片流式打字 */
   bot: Mode;
   /** API 来源，按顺序用、出问题自动换下一个。空 = 跟 claude 自己的配置走（~/.claude/settings.json，没配就是订阅登录） */
   apis: Api[];
@@ -450,6 +468,7 @@ export function migrate(raw: Record<string, any>): Record<string, any> {
   // me 以前手填，现在跟 lark-cli 登录的用户走。留在文件里只会让人以为改它有用
   delete raw.me;
 
+  if (Array.isArray(raw.bot?.oncall)) raw.bot.oncall = Object.fromEntries(raw.bot.oncall.map((id: string) => [id, '']));
   if (Array.isArray(raw.chats)) raw.chats = Object.fromEntries(raw.chats.map((id: string) => [id, '']));
   for (const [id, v] of Object.entries<any>(raw.chats ?? {})) {
     if (typeof v === 'string') continue;
@@ -548,6 +567,11 @@ export function sanitizeConfig(body: any, cfg: Config): EditableConfig {
     return { on: flag('on'), defaultTemplate, chats, allP2p: flag('allP2p'), allGroups: flag('allGroups') };
   };
 
+  const oncall = Object.fromEntries(Object.entries(body?.bot?.oncall ?? cfg.bot.oncall ?? {})
+    .filter(([id, v]) => id.startsWith('oc_') && typeof v === 'string').map(([id, v]) => [id, str(v)]));
+  const apps = Object.fromEntries(Object.entries(body?.bot?.apps ?? cfg.bot.apps ?? {})
+    .filter(([id, v]) => id.startsWith('oc_') && typeof v === 'string' && /^cli_\w+$/.test(v))) as Record<string, string>;
+
   const num = (v: unknown, lo: number, hi: number, fallback: number) => {
     const n = Number(v);
     return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : fallback;
@@ -556,7 +580,7 @@ export function sanitizeConfig(body: any, cfg: Config): EditableConfig {
   return {
     templates,
     user: mode(body?.user, cfg.user),
-    bot: mode(body?.bot, cfg.bot),
+    bot: { ...mode(body?.bot, cfg.bot), ...(Object.keys(oncall).length ? { oncall } : {}), ...(Object.keys(apps).length ? { apps } : {}), ...((body?.bot?.trigger ?? cfg.bot.trigger) === 'any' ? { trigger: 'any' as const } : {}) },
     pollMs: num(body?.pollMs, 3_000, 3_600_000, cfg.pollMs),
     maxJobs: num(body?.maxJobs, 1, 10, cfg.maxJobs),
   };

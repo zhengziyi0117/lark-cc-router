@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig, scopeOf, type Config } from './config.ts';
-import { userAuth } from './lark.ts';
+import { mainApp, pinApp, userAuth } from './lark.ts';
 import { Pool } from './store.ts';
 import { Db } from './db.ts';
-import { pollGroups, drain, log, startBot, closeOrphans, backfillUsage, runSchedule } from './pipeline.ts';
+import { pollGroups, pollOncall, drain, log, startBot, closeOrphans, backfillUsage, runSchedule } from './pipeline.ts';
 import { parseCron } from './cron.ts';
 import { startWeb } from './web.ts';
 import { subscribe } from './bus.ts';
@@ -22,8 +22,9 @@ export const NEED = ['im:message.group_msg:get_as_user', 'im:message.send_as_use
  * 只开机器人的话不拦：没登录也能跑，只是私聊通知我、读话题上下文这些以我身份做的事做不了。
  */
 async function preflight(cfg: Config): Promise<string[]> {
-  const { openId, scopes } = await userAuth().catch(() => ({ openId: '', scopes: [] as string[] }));
+  const { openId, scopes, appId } = await userAuth().catch(() => ({ openId: '', scopes: [] as string[], appId: '' }));
   cfg.me = openId;
+  if (appId) pinApp(appId);
   if (!cfg.user.on) return [];
   if (!openId) return NEED;
   return NEED.filter((s) => !scopes.includes(s));
@@ -95,17 +96,22 @@ export async function start(o: { strict?: boolean; port?: number } = {}): Promis
   });
 
   /**
-   * @机器人 跟着配置开关：web UI 上一切就起 / 停长连接，不用重启。
+   * @机器人 跟着配置开关：web UI 上一切就起 / 停长连接，不用重启。主应用的 + 有群指定了的，各一条。
    * 串成一条链 —— 连着保存两次不能起两份连接。
    */
   let stopping = false;
-  let stopBot: (() => void) | null = null;
+  const stopBots = new Map<string, () => void>();
   let botSync: Promise<void> = Promise.resolve();
   const syncBot = (restart = false) => {
     botSync = botSync.then(async () => {
-      if (restart && stopBot) { stopBot(); stopBot = null; }
-      if (cfg.bot.on && !stopBot && !stopping) stopBot = await startBot(cfg, pool, dbs.bot);
-      else if ((!cfg.bot.on || stopping) && stopBot) { stopBot(); stopBot = null; }
+      if (cfg.bot.on && !mainApp()) await preflight(cfg);   // 起来的时候还没配应用，后来才配的
+      const want = () => new Set(cfg.bot.on && !stopping ? [mainApp(), ...Object.values(cfg.bot.apps ?? {})].filter(Boolean) : []);
+      for (const [app, stop] of stopBots) if (restart || !want().has(app)) { stop(); stopBots.delete(app); }
+      for (const app of want()) {
+        if (stopBots.has(app)) continue;
+        const stop = await startBot(cfg, pool, dbs.bot, app);
+        if (stop) stopBots.set(app, stop);
+      }
     }).catch((e: any) => log(`@机器人 开关失败: ${e.message}`));
   };
   const offConfig = subscribe((m) => {
@@ -132,8 +138,9 @@ export async function start(o: { strict?: boolean; port?: number } = {}): Promis
         if (cfg.user.on) {
           // 还没就绪（桌面版第一次打开、还没扫码）就每轮重查一次，就绪了就不再查
           if (missing.length || !cfg.me) missing = await preflight(cfg);
-          if (!missing.length) await pollGroups(scopeOf(cfg, 'user'), pool, dbs.user);
+          if (!missing.length) await pollGroups(scopeOf(cfg, 'user'), pool, dbs.user, dbs.bot);
         }
+        await pollOncall(cfg, pool, dbs);
       } catch (e: any) {
         log(`cycle error: ${e.message}`);
       }

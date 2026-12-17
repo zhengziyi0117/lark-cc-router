@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { claudeDir } from './bins.ts';
 import { resolve } from 'node:path';
-import { listChats, chatActivity, fetchMessage, replyCard, sendCard, type Chat } from './lark.ts';
+import { botAs, botChats, botIdentity, chatActivity, fetchMessage, larkApps, listChats, mainApp, replyCard, sendCard, type Chat } from './lark.ts';
 import { snapshot, subscribe, broadcast, finishJob, markSeen, type Job } from './bus.ts';
 import { CardBuilder, buildCard, type CardStatus } from './card.ts';
 import { readTranscript } from './agent.ts';
@@ -75,6 +75,7 @@ async function handle(req: any, res: ServerResponse, cfg: Config, db: Dbs, pool:
   if (path === '/vendor/marked.js') return void vendor(res);
   if (path === '/api/events') return sse(res, cfg, db);
   if (path === '/api/chats') return void json(res, 200, { chats: await chats() });
+  if (path === '/api/bots') return void json(res, 200, { bots: await bots() });
   if (path === '/api/activity') return void json(res, 200, { activity: await activity() });
   if (path === '/api/projects') return void json(res, 200, { workspaces: workspaceList(), canPick: !!pickFolder, home: homedir() });
   if (path === '/api/pick-folder' && post && pickFolder) return void json(res, 200, { path: await pickFolder() });
@@ -135,6 +136,12 @@ async function chats(): Promise<Chat[]> {
   const list = await listChats();
   chatCache = { at: Date.now(), list };
   return list;
+}
+
+/** 配了的机器人，主应用的在前。页面打开时拉一次，不缓存：在终端里刚加的，刷新就有。认不出来的（没开机器人能力）不列 */
+async function bots(): Promise<{ app: string; name: string }[]> {
+  const list = await Promise.all((await larkApps()).map((a) => botIdentity(a.appId).catch((e: any) => void log(`认不出机器人 ${a.name}: ${e.message}`))));
+  return list.filter((b) => !!b).map((b) => ({ app: b.app, name: b.name })).sort((a, b) => Number(b.app === mainApp()) - Number(a.app === mainApp()));
 }
 
 /**
@@ -220,7 +227,7 @@ function jobFromRow(h: Handled, mode: ModeName): Job {
     id: h.msgId, chatId: h.chatId, who: h.who, q: h.q, project: '', mode, ...(cron && { test: true, cron }),
     status: h.status, answer: h.answer, error: h.error,
     events: [], startedAt: h.startedAt, endedAt: h.endedAt, session: h.session, reason: h.reason, judgeMeta: h.judgeMeta,
-    posted: h.status !== 'skipped', sendError: h.sendError, ctx: h.ctx, out: h.out, seen: h.seen,
+    posted: h.status !== 'skipped', sendError: h.sendError, ctx: h.ctx, out: h.out, seen: h.seen, oncall: h.oncall, bot: h.bot,
   };
 }
 
@@ -270,7 +277,7 @@ function modeView(cfg: Config, mode: ModeName) {
     return { ...cfg.templates[r.template], template: r.template, apis: r.apis.map((a) => a.name) };
   };
   return {
-    on: sc.on, defaultTemplate: sc.defaultTemplate, chats: sc.chats, allP2p: sc.allP2p, allGroups: sc.allGroups,
+    on: sc.on, defaultTemplate: sc.defaultTemplate, chats: sc.chats, allP2p: sc.allP2p, allGroups: sc.allGroups, oncall: sc.oncall ?? {}, apps: sc.apps ?? {}, trigger: sc.trigger ?? 'at',
     resolved: Object.fromEntries(Object.keys(sc.chats).map((id) => [id, pub(id)])),
     fallback: pub(''),
   };
@@ -291,8 +298,8 @@ export function editorConfig(cfg: Config) {
     proxy: cfg.proxy ?? { mode: 'env' },
     proxyInfo: { env: maskFound(envProxy()), system: maskFound(systemProxy()) },
     user: modeView(cfg, 'user'),
-    /** name：认出来的机器人叫什么（没开 / 还没认出来 = 空） */
-    bot: { ...modeView(cfg, 'bot'), name: botInfo()?.name ?? '' },
+    /** name：连着的机器人叫什么，几个就顿号隔开（没开 / 还没认出来 = 空） */
+    bot: { ...modeView(cfg, 'bot'), name: botInfo().map((b) => b.name).join('、') },
     pollMs: cfg.pollMs,
     maxJobs: cfg.maxJobs,
     /** 一个 API 来源都没配时 claude 打到哪 */
@@ -396,7 +403,9 @@ async function save(body: any, res: ServerResponse, cfg: Config, pool: Pool): Pr
 }
 
 /**
- * 会话头上那个开关 / 模板下拉：只改这一个会话的这一个入口，立刻生效。on=false = 移出白名单。
+ * 会话头上那个开关 / 模板下拉：只改这一个会话的这一个入口，立刻生效。on=false = 移出白名单（机器人的 oncall 也跟着关）。
+ * 带 oncall 的只动「新话题也回」（只有 @机器人 有）：字符串 = 开，值是前缀（空 = 全回）；false = 关。
+ * 带 app 的只动「这个群用哪个机器人」：appId，空串 = 不指定。它得已经在群里，不然这个群就没人回了。
  * 不走整份保存 —— 设置面板里可能还有没保存的改动，这里不该把它们带出去。
  */
 async function setChat(body: any, res: ServerResponse, cfg: Config, pool: Pool): Promise<void> {
@@ -405,15 +414,34 @@ async function setChat(body: any, res: ServerResponse, cfg: Config, pool: Pool):
   const mode: ModeName = body?.mode === 'bot' ? 'bot' : 'user';
   const chats = { ...cfg[mode].chats };
   const off = body?.on === false;
+  const flip = body?.oncall === false || typeof body?.oncall === 'string';
+  if (flip && mode !== 'bot') return void json(res, 400, { error: '只有 @机器人 能接新话题' });
+  const pick = typeof body?.app === 'string';
+  const apps = { ...cfg[mode].apps };
+  if (pick) {
+    if (mode !== 'bot' || !id.startsWith('oc_')) return void json(res, 400, { error: '只有 @机器人 的群能指定机器人' });
+    if (!body.app) delete apps[id];
+    else {
+      try {
+        if (!(await botChats(body.app)).includes(id)) return void json(res, 400, { error: '它还不在这个群里，先在飞书把它拉进群，再来选' });
+      } catch (e: any) {
+        return void json(res, 400, { error: `查不到它进了哪些群：${e.message}` });
+      }
+      apps[id] = body.app;
+    }
+  }
+  const oncall = { ...cfg[mode].oncall };
+  if (off || body?.oncall === false) delete oncall[id];
+  else if (flip) oncall[id] = body.oncall;
   if (off) delete chats[id];
-  else chats[id] = typeof body?.template === 'string' ? body.template : (chats[id] ?? '');
-  const next = sanitizeConfig({ ...cfg, [mode]: { ...cfg[mode], chats } }, cfg);
+  else if (!flip && !pick) chats[id] = typeof body?.template === 'string' ? body.template : (chats[id] ?? '');
+  const next = sanitizeConfig({ ...cfg, [mode]: { ...cfg[mode], chats, oncall, apps } }, cfg);
   const m: Mode = next[mode];
   if (!off && !resolveChat({ templates: next.templates, ...m }, id).project) {
     return void json(res, 400, { error: `模板「${resolveChat({ templates: next.templates, ...m }, id).template}」没配项目，先去设置里填上` });
   }
   const warnings = commit({ [mode]: m }, cfg, pool);
-  log(`chat ${id} ${mode === 'bot' ? '@机器人' : '@我'}: ${off ? '关' : `开（${resolveChat(scopeOf(cfg, mode), id).template}）`}`);
+  log(`chat ${id} ${mode === 'bot' ? '@机器人' : '@我'}: ${off ? '关' : `开（${resolveChat(scopeOf(cfg, mode), id).template}${cfg[mode].oncall?.[id] === undefined ? '' : `，新话题也回：${cfg[mode].oncall[id] || '全部'}`}${cfg[mode].apps?.[id] ? `，机器人 ${cfg[mode].apps[id]}` : ''}）`}`);
   json(res, 200, { ok: true, warnings });
 }
 
@@ -480,6 +508,7 @@ async function resend(body: any, res: ServerResponse, cfg: Config, db: Dbs): Pro
   if (!job) return void json(res, 404, { error: '找不到这条作业' });
   if (job.status === 'running') return void json(res, 409, { error: '还在跑，等它跑完' });
   if (!job.answer) return void json(res, 409, { error: '没有结论可发，用「再跑一次」' });
+  const as = mode === 'bot' ? botAs(job.bot) : 'user';   // 当时哪个机器人接的就还是它
   // 只是卡片的问题（CC 本身跑成了）就是「已完成」；CC 也没跑完就照实发「已中断」
   const card = cardForJob(job, !job.error || job.error.startsWith('飞书卡片') ? 'done' : 'failed');
   try {
@@ -487,13 +516,13 @@ async function resend(body: any, res: ServerResponse, cfg: Config, db: Dbs): Pro
       // 定时任务回它的会话、用它的身份；别的发给我自己
       const to = job.cron && job.chatId ? job.chatId : cfg.me;
       if (!to) throw new Error('飞书还没登录（lark-cli），认不出你是谁');
-      const msg = await sendCard(to, card, job.cron ? mode : 'user');
+      const msg = await sendCard(to, card, job.cron ? as : 'user');
       if (job.cron) db[mode].delivered(id, msg);
     } else {
       if (!/^om_[\w-]+$/.test(id)) throw new Error('消息 id 不对');
-      const m = await fetchMessage(id, mode);
+      const m = await fetchMessage(id, job.oncall ? 'user' : as);   // oncall 的没 @机器人，它没权限读
       if (!m) throw new Error('原消息取不到了：被撤回了，或者没权限');
-      db[mode].delivered(id, await replyCard(id, card, m.chat_type !== 'p2p', mode));
+      db[mode].delivered(id, await replyCard(id, card, m.chat_type !== 'p2p', as));
     }
   } catch (e: any) {
     return void json(res, 502, { error: `还是没发出去：${e.message}` });

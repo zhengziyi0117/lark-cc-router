@@ -26,6 +26,10 @@ export interface Handled {
   out?: number;
   /** 失败的在 web UI 上看过了：不再算进红色计数、不进「没看的失败」筛选 */
   seen?: boolean;
+  /** oncall 群里新开的话题，没 @ 机器人、它自动接的 */
+  oncall?: boolean;
+  /** 哪个机器人接的（appId）。只有 bot.db 有；只有一个机器人那会儿的老记录是空的 = 主应用的 */
+  bot?: string;
 }
 
 /**
@@ -38,7 +42,7 @@ export interface Handled {
  * 历史各管各的 —— 机器人的卡片和我的卡片是两条消息，混在一张表里只会互相认错。
  */
 /** 上一轮进程没收尾就没了的作业里、卡片已经发出去的那些（见 Db.orphans） */
-export interface Orphan { msgId: string; who: string; q: string; session?: string; card: string; entity?: string }
+export interface Orphan { msgId: string; who: string; q: string; session?: string; card: string; entity?: string; bot?: string }
 
 export class Db {
   private readonly db: DatabaseSync;
@@ -79,23 +83,23 @@ export class Db {
     // 老库没有这几列。sqlite 没有 ADD COLUMN IF NOT EXISTS，只能先看一眼
     const cols = new Set((this.db.prepare(`PRAGMA table_info(handled)`).all() as any[]).map((c) => c.name));
     // card_msg / card_entity：发出去的卡片（消息 id；机器人的流式卡片还有卡片实体 id），死在半路时启动后靠它补收尾
-    for (const c of ['session_id', 'reason', 'card_msg', 'card_entity', 'send_error', 'judge_meta']) if (!cols.has(c)) this.db.exec(`ALTER TABLE handled ADD COLUMN ${c} TEXT`);
-    for (const c of ['ctx_tokens', 'out_tokens', 'seen_at']) if (!cols.has(c)) this.db.exec(`ALTER TABLE handled ADD COLUMN ${c} INTEGER`);
+    for (const c of ['session_id', 'reason', 'card_msg', 'card_entity', 'send_error', 'judge_meta', 'bot']) if (!cols.has(c)) this.db.exec(`ALTER TABLE handled ADD COLUMN ${c} TEXT`);
+    for (const c of ['ctx_tokens', 'out_tokens', 'seen_at', 'oncall']) if (!cols.has(c)) this.db.exec(`ALTER TABLE handled ADD COLUMN ${c} INTEGER`);
     // 老版本 session 只在跑完时落库，进程死在半路的作业没有 —— 卡片发出去过的，从锚点表找回来（web UI 接着问要靠它）
     this.db.exec(`UPDATE handled SET session_id = (SELECT session_id FROM threads WHERE thread_id = handled.card_msg)
                   WHERE session_id IS NULL AND card_msg IS NOT NULL`);
-    this.orphans = (this.db.prepare(`SELECT msg_id, who, q, session_id, card_msg, card_entity FROM handled WHERE status = 'running' AND card_msg IS NOT NULL`).all() as any[])
-      .map((r) => ({ msgId: r.msg_id, who: r.who, q: r.q, session: r.session_id ?? undefined, card: r.card_msg, entity: r.card_entity ?? undefined }));
+    this.orphans = (this.db.prepare(`SELECT msg_id, who, q, session_id, card_msg, card_entity, bot FROM handled WHERE status = 'running' AND card_msg IS NOT NULL`).all() as any[])
+      .map((r) => ({ msgId: r.msg_id, who: r.who, q: r.q, session: r.session_id ?? undefined, card: r.card_msg, entity: r.card_entity ?? undefined, bot: r.bot ?? undefined }));
     // 上一轮进程死在半路的作业会永远挂在 running，启动时收个尾
     this.db.prepare(`UPDATE handled SET status = 'failed', error = '进程中断', ended_at = ? WHERE status = 'running'`)
       .run(Date.now());
   }
 
   /** 认领这条消息。第一次见到返回 true，处理过返回 false —— false 就别再回一遍了 */
-  claim(m: Pick<Handled, 'msgId' | 'chatId' | 'who' | 'q'>): boolean {
+  claim(m: Pick<Handled, 'msgId' | 'chatId' | 'who' | 'q' | 'oncall' | 'bot'>): boolean {
     const r = this.db
-      .prepare(`INSERT OR IGNORE INTO handled (msg_id, chat_id, who, q, status, started_at) VALUES (?,?,?,?,?,?)`)
-      .run(m.msgId, m.chatId, m.who, m.q, 'running', Date.now());
+      .prepare(`INSERT OR IGNORE INTO handled (msg_id, chat_id, who, q, status, started_at, oncall, bot) VALUES (?,?,?,?,?,?,?,?)`)
+      .run(m.msgId, m.chatId, m.who, m.q, 'running', Date.now(), m.oncall ? 1 : null, m.bot || null);
     return r.changes === 1;
   }
 
@@ -223,6 +227,8 @@ export class Db {
       ctx: r.ctx_tokens ?? undefined,
       out: r.out_tokens ?? undefined,
       seen: r.seen_at != null,
+      oncall: r.oncall === 1 || undefined,
+      bot: r.bot ?? undefined,
     }));
   }
 

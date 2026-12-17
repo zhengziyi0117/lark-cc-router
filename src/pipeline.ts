@@ -3,7 +3,7 @@ import { sessionAgent, disconnectCodex, type Steer } from './codex.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import {
-  searchMentions, replyCard, updateCard, deleteMessage, threadIdOf, downloadImage, sendText, sendCard, getMessage, fetchMessage, botIdentity, consume, kit, topicMessages,
+  searchMentions, replyCard, updateCard, deleteMessage, threadIdOf, downloadImage, sendText, sendCard, getMessage, fetchMessage, botIdentity, botAs, mainApp, consume, kitOf, topicMessages, listMessages,
   type Bot, type Message,
 } from './lark.ts';
 import { healthDiff, healthOf, withPending, type Health } from './health.ts';
@@ -14,7 +14,7 @@ import { startJob, pushEvent, finishJob, markPosted, setReason } from './bus.ts'
 import { CardBuilder, CardStream, KitStream, buildCard, thinkingCard, type Kit } from './card.ts';
 import type { Db } from './db.ts';
 import {
-  argsFor, claudeSettingsFor, expandProject, isOn, projectFor, promptFor, resolveChat, scopeOf, type Agent, type Api, type Config, type ModeName, type Resolved, type Schedule, type Scope,
+  argsFor, botOwns, claudeSettingsFor, expandProject, isOn, projectFor, promptFor, resolveChat, scopeOf, type Agent, type Api, type Config, type ModeName, type Resolved, type Schedule, type Scope,
 } from './config.ts';
 
 const ts = () => new Date().toTimeString().slice(0, 8);
@@ -325,7 +325,7 @@ export function sinceFor(cursor: number | undefined, now: number): number {
  * 代价是索引延迟（见 INDEX_LAG_MS）：响应从 20 秒级变成分钟级。因为场景是"别人 @我、
  * 不用秒回"，这个换法划算 —— 顺带把水位、摊平、bootstrap 那几套机制全删了。
  */
-export async function pollGroups(cfg: Scope, pool: Pool, db: Db): Promise<void> {
+export async function pollGroups(cfg: Scope, pool: Pool, db: Db, botDb?: Db): Promise<void> {
   const now = Date.now();
   let msgs: Message[];
   try {
@@ -338,13 +338,70 @@ export async function pollGroups(cfg: Scope, pool: Pool, db: Db): Promise<void> 
 
   // 搜索是全量的，会带回没勾进白名单的会话，这里滤掉。
   // self 是按模板配的（"这个场景要不要处理我自己发的消息"），所以得逐会话解一次。
-  // 同时 @了我和机器人的，机器人那条路（秒级）已经接了，这边不再回一张
-  const hits = msgs.filter((m) => isOn(cfg, m.chat_id, m.chat_type) && isForMe(m, cfg.me, resolveChat(cfg, m.chat_id).self) && !botTakes(cfg, m));
+  // 同时 @了我和机器人的，机器人那条路（秒级）已经接了，这边不再回一张；oncall 的新话题机器人接过的（botDb 里有）也一样
+  const hits = msgs.filter((m) => isOn(cfg, m.chat_id, m.chat_type) && isForMe(m, cfg.me, resolveChat(cfg, m.chat_id).self) && !botTakes(cfg, m) && !botDb?.get(m.message_id));
   // 搜索途中按了 Ctrl+C：这批别认领、游标也别推，下次起来靠重叠窗口再捞到
   if (stopped) return;
   for (const m of hits) void investigate(cfg, pool, db, m);
 
   db.setCursor(now);
+}
+
+/** 话题开头的正文：前面的 @谁、换行、`<p>`、链接的 `[` 都跳过（实测大家常先 @ 一下再换行写），大小写不分 */
+const lead = (s: string) => s.replace(/<[^>]*>/g, ' ').replace(/^[\s[(*#>]+/, '').toLowerCase();
+
+/**
+ * 这条是不是**真人新开的话题**、开头对不对得上（prefixes：逗号隔开，空 = 都算）。
+ *
+ * 话题群和「话题形式」的普通群，根消息一发出来就带 `thread_message_position: -1`（实测），普通群的聊天行没有。
+ * 我自己发的跟 @我 一个规矩（模板的 self）。卡片一律不算：人发不出卡片，是程序借真人身份发的（定时任务、别人的机器人，实测群里就有）。
+ */
+export function isNewTopic(m: Message, me: string, self: boolean, prefixes = ''): boolean {
+  if (m.thread_message_position !== '-1' || m.deleted || m.sender?.sender_type !== 'user' || m.msg_type === 'interactive') return false;
+  if (m.sender.id === me && !self) return false;
+  const want = prefixes.split(/[,，]/).map(lead).map((p) => p.trim()).filter(Boolean);
+  const text = lead((m.mentions ?? []).reduce((s, x) => (x.name ? s.replaceAll(`@${x.name}`, ' ') : s), m.content));
+  return !want.length || want.some((p) => text.startsWith(p));
+}
+
+/** 消息列表没有搜索那种索引延迟，重叠只用来盖住请求在路上那一会儿和两边时钟的差 */
+const ONCALL_OVERLAP_MS = 60_000;
+
+/**
+ * oncall 群（cfg.bot.oncall）：新开的话题没 @ 机器人也接，走跟 @它 一样的 investigate；
+ * 话题里接着问要 @ 机器人（人和人在话题里讨论，不该每句都插嘴）。
+ *
+ * 跟搜 @我 同一圈（pollMs），逐个群拉最近的顶层消息，一个群一次调用。用**我的身份**读：机器人读不到没 @它的消息，
+ * 除非应用开 `im:message.group_msg`（敏感权限）。开了的话新话题是推过来的，秒级（见 onPushedTopic），这里只补漏。
+ * 读到哪了按群记。关掉的群记录就没了，再打开从「现在」开始，不补关着那段。
+ */
+export async function pollOncall(cfg: Config, pool: Pool, dbs: Record<ModeName, Db>, list: typeof listMessages = listMessages, deps?: Deps): Promise<void> {
+  const sc = scopeOf(cfg, 'bot');
+  if (!sc.on) return;
+  const now = Date.now();
+  const seen = dbs.bot.meta<Record<string, number>>('oncall') ?? {};
+  const next: Record<string, number> = {};
+  for (const [id, prefixes] of Object.entries(sc.oncall ?? {})) {
+    if (!isOn(sc, id, 'group')) continue;
+    next[id] = seen[id] ?? now;
+    let msgs: Message[];
+    try {
+      msgs = await list(id, 50, Math.max(next[id] - ONCALL_OVERLAP_MS, now - MAX_LOOKBACK_MS));
+    } catch (e: any) {
+      log(`读 oncall 群 ${id} 失败: ${e.message}`); // 记录不往前推，下一轮重试同一段
+      continue;
+    }
+    if (stopped) return; // 同 pollGroups：别认领，下次起来再捞
+    const { self } = resolveChat(sc, id);
+    const app = sc.apps?.[id] ?? mainApp();   // 没人 @，由这个群指定的机器人回
+    for (const m of msgs.reverse()) {
+      // 同时 @了我的，@我 那条路可能已经接了。机器人自己接过的由 claim 挡
+      if (!isNewTopic(m, cfg.me, self, prefixes) || dbs.user.get(m.message_id)) continue;
+      void investigate(sc, pool, dbs.bot, { ...m, chat_id: id, chat_type: 'group', oncall: true, bot: app }, deps ?? oncallDeps(app), 'bot');
+    }
+    next[id] = now;
+  }
+  dbs.bot.setMeta('oncall', next);
 }
 
 /**
@@ -444,24 +501,32 @@ export interface Deps {
   topic: { list: typeof topicMessages; image: typeof downloadImage };
 }
 const REAL: Deps = {
-  runAgent, replyCard, updateCard, deleteMessage, threadIdOf, downloadImage, sendText, sendCard, getMessage, fetchMessage, judge: callJudge, kit,
+  runAgent, replyCard, updateCard, deleteMessage, threadIdOf, downloadImage, sendText, sendCard, getMessage, fetchMessage, judge: callJudge, kit: kitOf('bot'),
   topic: { list: topicMessages, image: downloadImage },
 };
 
 /**
  * @机器人 那条路：发 / 改 / 撤 / 查都以机器人身份（同一条消息必须同一个身份改）。
+ * app = 哪个机器人（不填 = 主应用的）。
  * sendText 例外 —— "转给我"、CC 环境变了，都是**我给我自己**发私聊，跟哪条路进来的无关。
  */
-const BOT: Deps = {
-  ...REAL,
-  replyCard: (id, card, thread) => replyCard(id, card, thread, 'bot'),
-  updateCard: (id, card) => updateCard(id, card, 'bot'),
-  deleteMessage: (id) => deleteMessage(id, 'bot'),
-  threadIdOf: (id) => threadIdOf(id, 'bot'),
-  downloadImage: (id, key, out) => downloadImage(id, key, out, 'bot'),
-  getMessage: (id) => getMessage(id, 'bot'),
-  sendCard: (to, card) => sendCard(to, card, 'bot'),
+const botDeps = (app?: string): Deps => {
+  const as = botAs(app);
+  return {
+    ...REAL,
+    replyCard: (id, card, thread) => replyCard(id, card, thread, as),
+    updateCard: (id, card) => updateCard(id, card, as),
+    deleteMessage: (id) => deleteMessage(id, as),
+    threadIdOf: (id) => threadIdOf(id, as),
+    downloadImage: (id, key, out) => downloadImage(id, key, out, as),
+    getMessage: (id) => getMessage(id, as),
+    fetchMessage: (id, who) => fetchMessage(id, who === 'bot' ? as : who),
+    sendCard: (to, card) => sendCard(to, card, as),
+    kit: kitOf(as),
+  };
 };
+/** 没 @机器人 的消息（oncall）：读（原消息、截图）用我的身份，机器人没权限读没 @它的；发 / 改卡片还是机器人 */
+const oncallDeps = (app?: string): Deps => ({ ...botDeps(app), downloadImage, getMessage: (id) => getMessage(id) });
 
 /**
  * 判一次"这条要不要回"。模板没选判定 = 不判（返回 undefined），直接交给 CC。
@@ -475,6 +540,7 @@ export async function judgeFor(
   if (!prompt) return undefined; // 模板没写判定 = 直接回
   const mentions = m.mentions ?? [];
   const input = judgeInput({
+    oncall: m.oncall && !mentions.some((x) => self.includes(x.id)),
     meName: mentions.find((x) => self.includes(x.id))?.name ?? '我',
     sender: m.sender?.name ?? '?',
     p2p: m.chat_type === 'p2p',
@@ -563,7 +629,7 @@ export function checkHealth(cfg: Scope, db: Db, chatId: string, project: string,
  *
  *   - 卡片什么时候发：@我 **先攒着不发**，判明这条确实要排查（见 shouldOpenThread）才在群里开话题，
  *     闲聊从头到尾一条话题都不开；@机器人 是明确找它的，**一收到就发**
- *   - 以谁的身份发：deps 决定（REAL = 我，BOT = 机器人）
+ *   - 以谁的身份发：deps 决定（REAL = 我，botDeps = 机器人）
  *   - 卡片怎么更新：机器人的是 CardKit 流式（打字机）；我本人发的只能整卡 PATCH
  *
  * web UI 不受影响，从第一秒就在直播全部事件。
@@ -589,7 +655,7 @@ export async function investigate(cfg: Scope, pool: Pool, db: Db, m: Message, de
   // （它从"异常信号"变成了"稳态"）。
   // 重跑：先忘掉处理过它，不然认领不上
   if (rerun) db.forget(m.message_id);
-  if (!db.claim({ msgId: m.message_id, chatId: m.chat_id, who, q })) return;
+  if (!db.claim({ msgId: m.message_id, chatId: m.chat_id, who, q, oncall: m.oncall, bot: m.bot })) return;
 
   // 模板没配项目 = 不知道该在哪个仓库里查。这不是能"跑一下看看"的情况，
   // 空 cwd 起 claude 只会得到一个看不懂的错，不如在这儿说清楚
@@ -604,9 +670,9 @@ export async function investigate(cfg: Scope, pool: Pool, db: Db, m: Message, de
   const resume = inherited && sameThreadProfile(db, inherited, template) ? inherited : undefined;
 
   // **先判要不要回，再动别的**：判了不回的不该把同一个 session 上在跑的掐掉
-  startJob({ id: m.message_id, chatId: m.chat_id, who, q, project, mode, session: resume });
+  startJob({ id: m.message_id, chatId: m.chat_id, who, q, project, mode, session: resume, oncall: m.oncall, bot: m.bot });
   // 重跑不判定：人都点了「再跑一次」了
-  const verdict = rerun ? undefined : await judgeFor(cfg, m, !!inherited, deps.judge, isBot ? bot?.ids : undefined, deps.decisionJudge);
+  const verdict = rerun ? undefined : await judgeFor(cfg, m, !!inherited, deps.judge, isBot ? bots.get(m.bot ?? '')?.ids : undefined, deps.decisionJudge);
   if (verdict) {
     db.setReason(m.message_id, reasonText(verdict), verdict.meta);
     setReason(m.message_id, reasonText(verdict), verdict.meta);
@@ -701,7 +767,7 @@ export async function investigate(cfg: Scope, pool: Pool, db: Db, m: Message, de
     // 不 await：onEvent 是同步的。失败的话收尾那句 await stream.open() 会再抛一次
     remember();
   };
-  if (isBot) openThread(); // 找机器人就是要它回，不用等模型开口
+  if (isBot) openThread(); // 找机器人就是要它回，不用等模型开口。oncall 的新话题也一样：先让人看到有人接了
 
   // 话题上下文按"接哪个 session"现算：session 不在了从零重跑那次，要的是整个话题
   const prepare = async (msg: Message, resume?: string) => {
@@ -847,7 +913,7 @@ async function notAnswering(
 ): Promise<void> {
   if (v.decision === 'ask_me') {
     const where = m.chat_type === 'p2p' ? '私聊' : `群「${m.chat_name ?? m.chat_id}」`;
-    const how = mode === 'bot' ? `在${where}找机器人，它没回` : `在${where} @你，我没替你回`;
+    const how = m.oncall ? `在${where}新开了话题，机器人没回` : mode === 'bot' ? `在${where}找机器人，它没回` : `在${where} @你，我没替你回`;
     const text = [`${m.sender?.name ?? '?'} ${how}：`, m.content.slice(0, 500), `（${v.reason}）`].join('\n');
     await deps.sendText(cfg.me, text).catch((e: any) => log(`转给我失败: ${e.message}`));
   }
@@ -903,7 +969,7 @@ export function runTest(
   pool: Pool,
   db: Db,
   o: { chatId: string; project: string; prompt: string; resume?: string; mode?: ModeName; replyTo?: string },
-  deps: Deps = o.mode === 'bot' && o.replyTo ? BOT : REAL,
+  deps: Deps = o.mode === 'bot' && o.replyTo ? botDeps(db.get(o.replyTo)?.bot) : REAL,
 ): string {
   const id = `test-${Date.now().toString(36)}`;
   const project = o.project || projectFor(cfg, o.chatId);
@@ -921,7 +987,7 @@ export function runTest(
   // 试跑发给我自己，以我的身份发、也以我的身份改（发和改换了身份，飞书不让改）
   const stream = quiet ? undefined : new CardStream(async () => {
     if (o.replyTo) {
-      const m = await deps.fetchMessage(o.replyTo, o.mode ?? 'user');
+      const m = await deps.fetchMessage(o.replyTo, db.get(o.replyTo)?.oncall ? 'user' : o.mode ?? 'user');
       if (!m) throw new Error('原消息取不到了：被撤回了，或者没权限');
       return deps.replyCard(o.replyTo, thinkingCard(who, o.prompt), m.chat_type !== 'p2p');
     }
@@ -989,7 +1055,7 @@ const scheduled = new Set<string>();
 
 /**
  * 跑一次定时任务：用会话的模板（任务单独指定了就用它）跑它的提示词，卡片发进它所属的会话（没有就发给我自己），
- * 以谁的身份看 mode：我本人走 REAL、记 history.db；机器人走 BOT、记 bot.db —— 跟两个入口各自的作业一样，
+ * 以谁的身份看 mode：我本人走 REAL、记 history.db；机器人走 botDeps、记 bot.db —— 跟两个入口各自的作业一样，
  * 群里在那张卡片的话题里追问（@我 / @机器人）能接上这个 session。
  *
  * 卡片**跑完才发**，一次发最终那张：定时任务是一份报告，不是在回谁的话，没必要先开一张「处理中」再一路刷。
@@ -997,19 +1063,22 @@ const scheduled = new Set<string>();
  * 判定打不到 / 跑挂了照发 —— 巡检本身坏了也得有人知道。停机 / 手动终止的不发。
  * db 由调用方按 mode 给（见 app.ts）。重启后后台还看得到。立刻返回作业 id；上一次还没跑完返回 undefined
  */
-export function runSchedule(cfg: Config, pool: Pool, db: Db, s: Schedule, deps: Deps = s.mode === 'bot' ? BOT : REAL): string | undefined {
+export function runSchedule(cfg: Config, pool: Pool, db: Db, s: Schedule, fixed?: Deps): string | undefined {
   if (scheduled.has(s.name)) { log(`定时「${s.name}」上一次还没跑完，这次跳过`); return undefined; }
   scheduled.add(s.name);
   const id = `cron-${Date.now().toString(36)}`;
   const mode: ModeName = s.mode ?? 'user';
   const chatId = s.chatId ?? '';
+  // 机器人发的由这个群指定的那个发；发给我自己的用主应用的 —— 存着的 open_id 是它的，别的应用不认
+  const app = s.mode === 'bot' ? cfg.bot.apps?.[chatId] ?? mainApp() : undefined;
+  const deps = fixed ?? (s.mode === 'bot' ? botDeps(app) : REAL);
   // 这个入口的配置，只这一次当这个会话绑了任务选的模板（跟试跑指定模板一个做法）
   const base = scopeOf(cfg, mode);
   const sc: Scope = { ...base, chats: { ...base.chats, [chatId]: s.template } };
   const project = projectFor(sc, chatId);
   const title = `定时 · ${s.name}`;
-  db.claim({ msgId: id, chatId, who: s.name, q: s.prompt });
-  startJob({ id, chatId, who: s.name, q: s.prompt, project, test: true, mode, cron: s.name });
+  db.claim({ msgId: id, chatId, who: s.name, q: s.prompt, bot: app });
+  startJob({ id, chatId, who: s.name, q: s.prompt, project, test: true, mode, cron: s.name, bot: app });
   log(`定时「${s.name}」${id} @ ${project || '（没配项目）'}`);
 
   const ac = new AbortController();
@@ -1098,10 +1167,13 @@ export function runSchedule(cfg: Config, pool: Pool, db: Db, s: Schedule, deps: 
  */
 export async function rerunMessage(cfg: Config, pool: Pool, db: Db, msgId: string, mode: ModeName, deps?: Deps): Promise<void> {
   if ([...running].some((e) => e.msgId === msgId)) throw new Error('这条还在跑，等它跑完或者先终止');
-  if (mode === 'bot' && !bot) throw new Error('@机器人 没开（或者认不出机器人），没法以机器人身份回');
-  const d = deps ?? (mode === 'bot' ? BOT : REAL);
-  const m = await d.fetchMessage(msgId, mode);
+  if (mode === 'bot' && !bots.size) throw new Error('@机器人 没开（或者认不出机器人），没法以机器人身份回');
+  const { oncall, bot } = db.get(msgId) ?? {};   // 没 @机器人 的消息它没权限读，用我的身份取
+  const d = deps ?? (oncall ? oncallDeps(bot) : mode === 'bot' ? botDeps(bot) : REAL);
+  const m = await d.fetchMessage(msgId, oncall ? 'user' : mode);
   if (!m) throw new Error('原消息取不到了：被撤回了，或者没权限');
+  m.oncall = oncall;
+  m.bot = bot;
   log(`web 重跑 ${msgId}（${mode === 'bot' ? '@机器人' : '@我'}）`);
   investigate(scopeOf(cfg, mode), pool, db, m, d, mode, true).catch((e: any) => log(`rerun failed ${msgId}: ${e.message}`));
 }
@@ -1110,8 +1182,9 @@ export async function rerunMessage(cfg: Config, pool: Pool, db: Db, msgId: strin
  * 启动时补收尾：上一轮进程没走 drain 就没了（kill、崩溃、关终端、连按两下 Ctrl+C），卡片会一直停在「处理中」。
  * 把这些卡片补成跟正常停机一样的「已中断」。群里的人看到的是结论，要重跑在 web UI 上点「再跑一次」
  */
-export async function closeOrphans(db: Db, mode: ModeName, deps: Deps = mode === 'bot' ? BOT : REAL): Promise<void> {
+export async function closeOrphans(db: Db, mode: ModeName, fixed?: Deps): Promise<void> {
   for (const o of db.orphans) {
+    const deps = fixed ?? (mode === 'bot' ? botDeps(o.bot) : REAL);
     const card = buildCard({ who: o.who, q: o.q, status: 'failed', text: SHUTDOWN.note, process: '', tools: 0, session: o.session, chrono: mode === 'bot' });
     try {
       if (o.entity) {
@@ -1157,26 +1230,27 @@ export async function backfillUsage(db: Db): Promise<void> {
 
 /* ---------- @机器人：长连接收消息，秒级 ---------- */
 
-/** 认出来的机器人（名字 + 在 mentions 里的 id）。没起 / 认不出来 = undefined */
-let bot: Bot | undefined;
-export const botInfo = () => bot;
+/** 连着的机器人，按 appId。没起 / 认不出来的不在里面 */
+const bots = new Map<string, Bot>();
+export const botInfo = () => [...bots.values()];
 
-/** 这条消息 @了机器人、而且机器人那条路开着 —— @我 那条路就让给它，不重复回 */
+/** 这条消息 @了哪个机器人、它也归它回 —— @我 那条路就让给它，不重复回 */
 function botTakes(cfg: Scope, m: Message): boolean {
-  return !!bot && cfg.bot.on && (m.mentions ?? []).some((x) => bot!.ids.includes(x.id));
+  return cfg.bot.on && botInfo().some((b) => botOwns(cfg, b.app, m.chat_id) && (m.mentions ?? []).some((x) => b.ids.includes(x.id)));
 }
 
 /**
  * 长连接推过来的一条消息 → 排查。跟 @我 的区别只在入口：
  *
  *   - 哪些会话回跟 @我 一个规矩（isOn）：白名单 + 「所有私聊 / 所有群」两个开关，默认都开
- *   - 群里只认 **@机器人** 的：应用没开"收全部群消息"，推过来的本来就只有 @它 和 @所有人，后者滤掉；
- *     **私聊每条都算**（找机器人私聊就是要它回）
+ *   - 只认 **@机器人** 的，群和私聊一样（@所有人 滤掉）。例外两个：oncall 群的新话题（见 onPushedTopic）；
+ *     触发方式设成「有消息就回」（bot.trigger）的私聊每条都算
+ *   - 这个群指定了别的机器人（cfg.bot.apps）就不回，哪怕 @ 的是它
  *   - 真人发的才算：开了 group_at_msg.include_bot，别的机器人 @它 也会推过来
  *
  * 事件里只有发送人的 open_id，名字（卡片上那句"谁问的"）再问一次 mget；问不到就算了。
  */
-export async function onBotMessage(cfg: Config, pool: Pool, db: Db, ev: any, me: Bot, deps: Deps = BOT): Promise<void> {
+export async function onBotMessage(cfg: Config, pool: Pool, db: Db, ev: any, me: Bot, fixed?: Deps): Promise<void> {
   if (!cfg.bot.on || stopped) return;
   if (ev?.sender_type !== 'user' || !ev.message_id || !ev.chat_id) return;
   const m: Message = {
@@ -1189,8 +1263,14 @@ export async function onBotMessage(cfg: Config, pool: Pool, db: Db, ev: any, me:
     sender: { id: ev.sender_id, sender_type: 'user' },
     thread_id: ev.thread_id || undefined,
     reply_to: ev.reply_to || undefined,
+    bot: me.app,
   };
-  if (m.chat_type !== 'p2p' && !m.mentions!.some((x) => me.ids.includes(x.id))) return;
+  if (!m.mentions!.some((x) => me.ids.includes(x.id))) {
+    if (m.chat_type !== 'p2p') return onPushedTopic(cfg, pool, db, ev, me, fixed);
+    if (cfg.bot.trigger !== 'any') return;
+  }
+  const deps = fixed ?? botDeps(me.app);
+  if (m.chat_type !== 'p2p' && !botOwns(cfg, me.app, m.chat_id)) return log(`skip ${m.message_id}：这个群指定了别的机器人，${me.name} 不回`);
   const scope = scopeOf(cfg, 'bot');
   if (!isOn(scope, m.chat_id, m.chat_type)) return;
   const full = await deps.getMessage(m.message_id).catch(() => undefined);
@@ -1199,27 +1279,45 @@ export async function onBotMessage(cfg: Config, pool: Pool, db: Db, ev: any, me:
 }
 
 /**
- * 起 @机器人 这条路：认出机器人，开一条收消息的长连接。返回停止函数；
+ * 群里没 @ 它的消息：应用开了 `im:message.group_msg` 才推得过来，是 oncall 群的新话题就接，别的都不理。
+ * 认法、身份跟 pollOncall 一模一样（那边照样每轮扫，这里漏了的 —— 断线、没权限 —— 它补上；两边都看到的由 claim 挡）。
+ *
+ * 事件里没有话题位置，按 id 取一次才认得出是不是话题的根。它所在的群每句话都会推过来，所以先用事件自带的筛掉：
+ * 没开 oncall 的群、话题里的回复，一次调用都不发。
+ * 用**我的身份**取：open_id 每个应用各一套，拿别的机器人取回来的发送人跟 cfg.me 对不上，认不出是我自己发的。
+ */
+async function onPushedTopic(cfg: Config, pool: Pool, db: Db, ev: any, me: Bot, fixed?: Deps): Promise<void> {
+  const sc = scopeOf(cfg, 'bot'), id: string = ev.chat_id;
+  const prefixes = sc.oncall?.[id];
+  if (prefixes === undefined || ev.root_id || ev.reply_to || (sc.apps?.[id] ?? mainApp()) !== me.app || !isOn(sc, id, 'group')) return;
+  const deps = fixed ?? oncallDeps(me.app);
+  const m = await deps.getMessage(ev.message_id).catch((e: any) => void log(`取 oncall 新消息 ${ev.message_id} 失败，等下一轮扫描: ${e.message}`));
+  if (!m || stopped || !isNewTopic(m, cfg.me, resolveChat(sc, id).self, prefixes)) return;
+  await investigate(sc, pool, db, { ...m, chat_id: id, chat_type: 'group', oncall: true, bot: me.app }, deps, 'bot');
+}
+
+/**
+ * 连上一个机器人（app = appId）：认出它，开一条收消息的长连接。返回停止函数；
  * 认不出机器人返回 null（下次配置变动再试）。
  *
  * 卡片上不放按钮：按钮要另外订阅 card.action.trigger 回调，配置太麻烦。
  * 追问不用按钮 —— 群里在卡片的话题里再 @它，私聊引用它那张卡片，就接着同一个 session（见 anchorOf）。
  */
-export async function startBot(cfg: Config, pool: Pool, db: Db): Promise<(() => void) | null> {
+export async function startBot(cfg: Config, pool: Pool, db: Db, app: string): Promise<(() => void) | null> {
   let me: Bot;
   try {
-    me = bot = await botIdentity();
+    bots.set(app, me = await botIdentity(app));
   } catch (e: any) {
-    log(`@机器人 没起来，认不出机器人: ${e.message}`);
+    log(`@机器人 没起来，认不出机器人 ${app}: ${e.message}`);
     return null;
   }
   log(`@机器人（${me.name}）：开始收消息`);
-  const stop = consume('im.message.receive_v1', (ev) => {
+  const stop = consume('im.message.receive_v1', app, (ev) => {
     onBotMessage(cfg, pool, db, ev, me).catch((e: any) => log(`bot message failed: ${e.message}`));
-  }, log);
+  }, (s) => log(`${me.name} ${s}`));
   return () => {
     stop();
-    bot = undefined;
-    log('@机器人：停了');
+    bots.delete(app);
+    log(`@机器人（${me.name}）：停了`);
   };
 }

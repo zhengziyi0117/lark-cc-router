@@ -105,6 +105,9 @@ Codex App Server 使用本机 Codex CLI 的登录、模型来源和 MCP 配置�
 | `chats` | `{}` | `{}` | 会话 id → 模板名，空串 = 默认模板。**出现就算开了** |
 | `allP2p` | `false` | `true` | 所有私聊都回 |
 | `allGroups` | `false` | `true` | 所有群都回 |
+| `oncall` | 没有这项 | 无 | oncall 群：会话 id → 前缀。新开的话题没 @ 机器人也回，只回以这些开头的（逗号隔开，如 `"订单,【线上】"`），空串 = 全回。只对本来就开着的会话生效。见 [intake.md](intake.md#oncall-群新话题不用--也回) |
+| `trigger` | 没有这项 | 不填 = `@ 它才回` | 触发方式。`"any"` = 私聊里有消息就回；群里一直要 @（没 @ 也回的只有 `oncall` 群的新话题） |
+| `apps` | 没有这项 | 无 | 群 id → 这个群用哪个机器人（飞书 App ID，得先 `lark-cli profile add`，密钥存在 lark-cli 那边）。没写的群 @ 了哪个就哪个回。见 [intake.md](intake.md#几个机器人) |
 
 `chats` 里指向不存在的模板、或者指向默认模板的，保存时都记成空串：默认模板换了它们跟着换。
 

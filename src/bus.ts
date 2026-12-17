@@ -38,6 +38,10 @@ export interface Job {
   quiet?: boolean;
   /** 定时任务跑的：任务名（这时 test 也是 true —— 不是群消息，没有原会话可回） */
   cron?: string;
+  /** oncall 群里新开的话题，没 @ 机器人、它自动接的 */
+  oncall?: boolean;
+  /** 哪个机器人接的（appId），mode 是 bot 才有 */
+  bot?: string;
   /** 用量（token）。实时作业页面从事件里自己算；重启后的历史作业只剩库里这两个数 */
   ctx?: number;
   out?: number;
@@ -78,7 +82,7 @@ export function snapshot(): Job[] {
 }
 
 /** session 接着问的时候一开始就知道（页面按 session 把同一串追问聚在一起），新开的等 init 事件 */
-export function startJob(o: Pick<Job, 'id' | 'chatId' | 'who' | 'q' | 'project' | 'test' | 'mode' | 'session' | 'reply' | 'quiet' | 'cron'>): Job {
+export function startJob(o: Pick<Job, 'id' | 'chatId' | 'who' | 'q' | 'project' | 'test' | 'mode' | 'session' | 'reply' | 'quiet' | 'cron' | 'oncall' | 'bot'>): Job {
   const job: Job = { ...o, status: 'running', events: [], startedAt: Date.now() };
   jobs.set(job.id, job);
   while (jobs.size > MAX_JOBS) jobs.delete(jobs.keys().next().value!);

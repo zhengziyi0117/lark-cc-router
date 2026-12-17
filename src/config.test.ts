@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig, saveConfig, sanitizeConfig, projectFor, promptFor, argsFor, resolveChat, routingTemplates, claudeSettingsFor, migrate, isOn, scopeOf, apiEnv, sanitizeApis, sanitizeDecisionApi, publicDecisionApi, sanitizeSchedules, sanitizeProxy } from './config.ts';
+import { botOwns, loadConfig, saveConfig, sanitizeConfig, projectFor, promptFor, argsFor, resolveChat, routingTemplates, claudeSettingsFor, migrate, isOn, scopeOf, apiEnv, sanitizeApis, sanitizeDecisionApi, publicDecisionApi, sanitizeSchedules, sanitizeProxy } from './config.ts';
 
 const ME = 'ou_me';
 /** 解会话要的是一个入口眼里的配置（chats / defaultTemplate 摊在顶上）。这些测试测的都是 @我 那份 */
@@ -281,6 +281,30 @@ test('前端传来的配置一律过一遍：越界夹回去，坏值落回当�
   assert.equal(next.bot.defaultTemplate, '订单排障', '它原来的默认模板（通用）没了，也落回第一个');
   assert.equal(next.pollMs, 3_000, '太小会打爆接口，夹到下限');
   assert.equal(next.maxJobs, 10);
+});
+
+test('群用哪个机器人：没传就沿用，坏值滤掉，空了不留键；归不归它回', () => {
+  const cfg = loadConfig(tmp()), t = { 通用: {} };
+  cfg.bot = { ...cfg.bot, apps: { oc_a: 'cli_b' } };
+  assert.deepEqual(sanitizeConfig({ templates: t, bot: { on: true } }, cfg).bot.apps, { oc_a: 'cli_b' });
+  assert.deepEqual(sanitizeConfig({ templates: t, bot: { apps: { oc_b: 'cli_c', oc_c: '--x', oc_d: 1, ou_x: 'cli_c' } } }, cfg).bot.apps, { oc_b: 'cli_c' });
+  assert.equal('apps' in sanitizeConfig({ templates: t, bot: { apps: {} } }, cfg).bot, false);
+  const any = sanitizeConfig({ templates: t, bot: { trigger: 'any' } }, cfg);
+  assert.equal(any.bot.trigger, 'any');
+  assert.equal(sanitizeConfig({ templates: t, bot: { on: true } }, { ...cfg, bot: any.bot }).bot.trigger, 'any', '没传就沿用');
+  assert.equal('trigger' in sanitizeConfig({ templates: t, bot: { trigger: 'at' }, user: { trigger: 'any' } }, { ...cfg, bot: any.bot }).bot, false, '切回 @ 就不留键；@我 没这项');
+  assert.deepEqual([botOwns(cfg, 'cli_b', 'oc_a'), botOwns(cfg, 'cli_z', 'oc_a'), botOwns(cfg, 'cli_z', 'oc_free')], [true, false, true]);
+});
+
+test('oncall 群：没传就沿用（设置页保存不带它，不能把它清掉），坏值滤掉，空了不留键；只有机器人有', () => {
+  const cfg = loadConfig(tmp({ oc_a: '' }));
+  cfg.bot.oncall = { oc_a: '订单' };
+  const t = { 通用: {} };
+  assert.deepEqual(sanitizeConfig({ templates: t, bot: { on: true } }, cfg).bot.oncall, { oc_a: '订单' });
+  assert.deepEqual(sanitizeConfig({ templates: t, bot: { oncall: { oc_b: ' 订单 ', oc_c: 1, x: '' } } }, cfg).bot.oncall, { oc_b: '订单' });
+  assert.equal('oncall' in sanitizeConfig({ templates: t, bot: { oncall: {} } }, cfg).bot, false);
+  assert.equal('oncall' in sanitizeConfig({ templates: t, user: { oncall: { oc_b: '' } } }, cfg).user, false);
+  assert.deepEqual(migrate({ bot: { oncall: ['oc_a'] } }).bot.oncall, { oc_a: '' }, '前一版是数组');
 });
 
 test('一个模板都不剩就兜一个空的 —— 不然会话没东西可绑', () => {

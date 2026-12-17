@@ -79,6 +79,8 @@ export interface JudgeInput {
   others: string[];
   /** 对上了上一轮的 session（话题里追问 / 引用我的卡片） */
   followUp: boolean;
+  /** oncall 群里新开的话题，没 @我 */
+  oncall?: boolean;
   content: string;
 }
 
@@ -86,7 +88,8 @@ export function judgeInput(i: JudgeInput): string {
   return [
     `会话：${i.p2p ? '私聊' : '群聊'}`,
     `发送人：${i.sender}`,
-    `@ 了：我（${i.meName}）${i.others.length ? `，还有 ${i.others.join('、')}` : ''}`,
+    i.oncall ? `@ 了：${i.others.join('、') || '没有人'}（没 @我，但这是 oncall 群里新开的话题，归我接，当成在问我）`
+      : `@ 了：我（${i.meName}）${i.others.length ? `，还有 ${i.others.join('、')}` : ''}`,
     `是否追问：${i.followUp ? '是（接着上一轮问的）' : '否'}`,
     '消息：',
     i.content.slice(0, 2000),

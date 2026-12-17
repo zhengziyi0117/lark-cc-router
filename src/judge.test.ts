@@ -17,6 +17,8 @@ test('给判定的输入：群/私聊、还 @ 了谁、是不是追问都写清�
   assert.match(s, /@ 了：我（赵六），还有 李四、王五/);
   assert.match(s, /是否追问：是/);
   assert.match(s, /大家整理下$/);
+  const oc = judgeInput({ meName: '我', sender: '张三', p2p: false, others: ['李四'], followUp: false, oncall: true, content: '报错了' });
+  assert.match(oc, /@ 了：李四（没 @我，但这是 oncall 群里新开的话题/);
 });
 
 test('内置判定提示词四种结论都讲到了，还带例子', () => {

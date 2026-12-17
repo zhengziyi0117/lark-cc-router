@@ -9,7 +9,7 @@ import { broadcast } from '../bus.ts';
 import { callJudge, decisionTarget, DECISION_CN, DEFAULT_JUDGE_PROMPT, judgeInput, judgeTargets, pingDecisionApi, pingGateway } from '../judge.ts';
 import { apiHealth } from '../pipeline.ts';
 import { NEED } from '../app.ts';
-import { userAuth } from '../lark.ts';
+import { larkApps, pinApp, userAuth } from '../lark.ts';
 import { gitEnv } from './git.ts';
 import { git } from './workspace.ts';
 import { preset } from './preset.ts';
@@ -206,10 +206,17 @@ const larkApp: Handler = async (body, { cfg }) => {
   const appId = str(body?.appId) || p.appId;
   const secret = str(body?.appSecret) || (appId === p.appId ? p.appSecret : '');
   if (!/^cli_\w+$/.test(appId) || !secret) return { ok: false, error: '要填 App ID（cli_ 开头）和 App Secret' };
-  const r = await run(bin('lark-cli'), ['config', 'init', '--app-id', appId, '--app-secret-stdin'], { input: `${secret}\n` });
+  // 一定带 --name：不带的话 lark-cli 拿这一个应用替换整份配置，别的机器人就都没了（实测）。
+  // 配过的应用用它原来的名字（换 Secret），拿 appId 当名字会报冲突
+  const name = (await larkApps().catch(() => [])).find((a) => a.appId === appId)?.name ?? appId;
+  const r = await run(bin('lark-cli'), ['config', 'init', '--name', name, '--app-id', appId, '--app-secret-stdin'], { input: `${secret}\n` });
   if (r.code !== 0) return { ok: false, error: why(r) };
-  // 换应用会清掉登录：「我」也清了，轮询就会停下来等重新扫码，而不是拿着旧身份一轮轮报错
+  const u = await run(bin('lark-cli'), ['profile', 'use', appId]);   // 带了 --name 就只是加一个，得自己切过去
+  if (u.code !== 0) return { ok: false, error: why(u) };
+  pinApp(appId);
+  // 新应用上还没登录：「我」也清了，轮询就会停下来等重新扫码，而不是拿着旧身份一轮轮报错
   cfg.me = '';
+  await publish(cfg);   // @机器人 的长连接跟着换成新应用的
   return { ok: true };
 };
 

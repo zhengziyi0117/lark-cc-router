@@ -10,7 +10,22 @@ const exec = promisify(execFile);
  * 以谁的身份调。**发 / 改 / 撤卡片必须同一个身份**：更新接口只认消息的发送者
  * （实测 230001 not the message's sender）。@我 那条路全程 user，@机器人 那条路全程 bot。
  */
-export type As = 'user' | 'bot';
+export type As = 'user' | 'bot' | `bot:${string}`;
+
+/** 身份 → 命令行参数。`bot:cli_xxx` = 指定哪个应用的机器人（lark-cli 的 --profile 认 appId）；光 `bot` = 主应用的 */
+const ident = (as: As): string[] => (as.startsWith('bot:') ? ['--as', 'bot', '--profile', as.slice(4)] : ['--as', as]);
+export const botAs = (app?: string): As => (app ? `bot:${app}` : 'bot');
+
+/**
+ * 主应用的 appId：@我 的登录、没指定机器人的会话都用它。认出来就用环境变量钉住 —— 配了几个应用之后，
+ * 别处一句 `lark-cli profile use` 会把当前应用换掉，@我 那条路跟着就断了。重启时重新按当前应用认
+ */
+let main = '';
+export const mainApp = (): string => main;
+export function pinApp(appId: string): void {
+  main = appId;
+  if (appId) process.env.LARKSUITE_CLI_PROFILE = appId;
+}
 
 export interface Sender {
   id: string;
@@ -47,6 +62,10 @@ export interface Message {
   /** 话题里第几条（回复从 0 起，根消息我们记成 -1）。只有话题里的消息带。话题上下文的水位用它 */
   thread_message_position?: string;
   deleted?: boolean;
+  /** 我们自己标的：oncall 群里新开的话题，没 @ 机器人也接（见 pipeline 的 pollOncall） */
+  oncall?: boolean;
+  /** 我们自己标的：哪个机器人接的（appId）。发 / 改 / 重发卡片都得是它 */
+  bot?: string;
 }
 
 export interface Chat {
@@ -132,11 +151,11 @@ export async function searchMentions(since: number): Promise<Message[]> {
 }
 
 /**
- * 拉某个群/单聊最近的 N 条消息。只给 web UI 显示"这个会话最近有没有人说话"用。
- * `--no-reactions`：默认那套表情回复富化要 `im:message.reactions:read`，而这里只用 `create_time` ——
+ * 拉某个群/单聊最近的 N 条顶层消息，新的在前。web UI 显示"这个会话最近有没有人说话"、oncall 群找新话题（带 since）用。
+ * `--no-reactions`：默认那套表情回复富化要 `im:message.reactions:read`，而这里用不上 ——
  * 不关的话别人少授一个 scope，web UI 的"最近消息"时间会静默空掉（chatActivity 吞异常）。
  */
-export async function listMessages(chatId: string, pageSize = 50): Promise<Message[]> {
+export async function listMessages(chatId: string, pageSize = 50, since?: number): Promise<Message[]> {
   const r = await cli([
     'im', '+chat-messages-list',
     '--chat-id', chatId,
@@ -144,6 +163,7 @@ export async function listMessages(chatId: string, pageSize = 50): Promise<Messa
     '--order', 'desc',
     '--page-size', String(pageSize),
     '--no-reactions',
+    ...(since ? ['--start', iso(since), '--page-all'] : []),
   ]);
   return r.data?.messages ?? [];
 }
@@ -159,7 +179,7 @@ export async function threadIdOf(messageId: string, as: As = 'user'): Promise<st
 
 /** 按 id 取一条消息（带发送人名字 —— 机器人收到的事件里只有 open_id，卡片上要写是谁问的） */
 export async function getMessage(messageId: string, as: As = 'user'): Promise<Message | undefined> {
-  const r = await cli(['im', '+messages-mget', '--message-ids', messageId, '--as', as, '--no-reactions']);
+  const r = await cli(['im', '+messages-mget', '--message-ids', messageId, ...ident(as), '--no-reactions']);
   return r.data?.messages?.[0];
 }
 
@@ -171,8 +191,8 @@ export async function fetchMessage(messageId: string, as: As): Promise<Message |
   const m = await getMessage(messageId, as);
   if (!m) return undefined;
   const [chat, raw] = await Promise.all([
-    cli(['api', 'GET', `/open-apis/im/v1/chats/${m.chat_id}`, '--as', as]),
-    cli(['api', 'GET', `/open-apis/im/v1/messages/${messageId}`, '--as', as]),
+    cli(['api', 'GET', `/open-apis/im/v1/chats/${m.chat_id}`, ...ident(as)]),
+    cli(['api', 'GET', `/open-apis/im/v1/messages/${messageId}`, ...ident(as)]),
   ]);
   return { ...m, chat_type: chat.data?.chat_mode === 'p2p' ? 'p2p' : 'group', reply_to: raw.data?.items?.[0]?.parent_id || undefined };
 }
@@ -243,7 +263,7 @@ export async function chatActivity(chatIds: string[]): Promise<Record<string, st
 export async function replyCard(messageId: string, card: unknown, thread = true, as: As = 'user'): Promise<string> {
   const args = [
     'im', '+messages-reply',
-    '--as', as,
+    ...ident(as),
     '--message-id', messageId,
     '--msg-type', 'interactive',
     '--content', JSON.stringify(card),
@@ -261,7 +281,7 @@ export async function replyCard(messageId: string, card: unknown, thread = true,
 export async function updateCard(messageId: string, card: unknown, as: As = 'user'): Promise<void> {
   await cli([
     'api', 'PATCH', `/open-apis/im/v1/messages/${messageId}`,
-    '--as', as,
+    ...ident(as),
     '--data', JSON.stringify({ content: JSON.stringify(card) }),
   ]);
 }
@@ -273,7 +293,7 @@ export async function updateCard(messageId: string, card: unknown, as: As = 'use
  */
 export async function downloadImage(messageId: string, key: string, out: string, as: As = 'user'): Promise<string> {
   const r = await cli([
-    'im', '+messages-resources-download', '--as', as,
+    'im', '+messages-resources-download', ...ident(as),
     '--message-id', messageId, '--file-key', key, '--type', 'image', '--output', out,
   ]);
   return r.data?.saved_path ?? out;
@@ -286,13 +306,13 @@ export async function sendText(userId: string, text: string): Promise<void> {
 
 /** 给某人（`ou_…`）或某个会话（`oc_…`）新发一张卡片，返回消息 id。试跑发给我自己：发卡片、改卡片这条路真走一遍 */
 export async function sendCard(to: string, card: unknown, as: As = 'user'): Promise<string> {
-  const r = await cli(['im', '+messages-send', '--as', as, to.startsWith('oc_') ? '--chat-id' : '--user-id', to, '--msg-type', 'interactive', '--content', JSON.stringify(card)]);
+  const r = await cli(['im', '+messages-send', ...ident(as), to.startsWith('oc_') ? '--chat-id' : '--user-id', to, '--msg-type', 'interactive', '--content', JSON.stringify(card)]);
   return r.data?.message_id;
 }
 
 /** 撤回自己发的消息（SKIP 时把那张"排查中"的卡片收回去）。身份同上。 */
 export async function deleteMessage(messageId: string, as: As = 'user'): Promise<void> {
-  await cli(['im', 'messages', 'delete', '--as', as, '--message-id', messageId, '--yes']);
+  await cli(['im', 'messages', 'delete', ...ident(as), '--message-id', messageId, '--yes']);
 }
 
 /**
@@ -301,26 +321,28 @@ export async function deleteMessage(messageId: string, as: As = 'user'): Promise
  */
 const KIT = '/open-apis/cardkit/v1/cards';
 const cardJson = (card: unknown) => ({ type: 'card_json', data: JSON.stringify(card) });
-export const kit = {
+export const kitOf = (as: As) => ({
   async create(card: unknown): Promise<string> {
-    const r = await cli(['api', 'POST', KIT, '--as', 'bot', '--data', JSON.stringify(cardJson(card))]);
+    const r = await cli(['api', 'POST', KIT, ...ident(as), '--data', JSON.stringify(cardJson(card))]);
     if (!r.data?.card_id) throw new LarkError('CardKit 建卡没返回 card_id');
     return r.data.card_id;
   },
   async text(cardId: string, elementId: string, content: string, sequence: number): Promise<void> {
-    await cli(['api', 'PUT', `${KIT}/${cardId}/elements/${elementId}/content`, '--as', 'bot', '--data', JSON.stringify({ content, sequence })]);
+    await cli(['api', 'PUT', `${KIT}/${cardId}/elements/${elementId}/content`, ...ident(as), '--data', JSON.stringify({ content, sequence })]);
   },
   async update(cardId: string, card: unknown, sequence: number): Promise<void> {
-    await cli(['api', 'PUT', `${KIT}/${cardId}`, '--as', 'bot', '--data', JSON.stringify({ card: cardJson(card), sequence })]);
+    await cli(['api', 'PUT', `${KIT}/${cardId}`, ...ident(as), '--data', JSON.stringify({ card: cardJson(card), sequence })]);
   },
   async streaming(cardId: string, on: boolean, sequence: number): Promise<void> {
     const settings = JSON.stringify({ config: { streaming_mode: on } });
-    await cli(['api', 'PATCH', `${KIT}/${cardId}/settings`, '--as', 'bot', '--data', JSON.stringify({ settings, sequence })]);
+    await cli(['api', 'PATCH', `${KIT}/${cardId}/settings`, ...ident(as), '--data', JSON.stringify({ settings, sequence })]);
   },
-};
+});
 
 export interface Bot {
   name: string;
+  /** 它的 appId，也就是 lark-cli 的 --profile */
+  app: string;
   /**
    * 认 mentions 用：消息里 @机器人 那一项的 id 实测是 **app_id**（`cli_xxx`），不是它的 open_id
    * —— 两个都放进来，哪种写法都认。
@@ -328,19 +350,27 @@ export interface Bot {
   ids: string[];
 }
 
-/** lark-cli 绑的那个应用的机器人。bot/v3/info 不要任何 scope，应用开了机器人能力就行 */
-export async function botIdentity(): Promise<Bot> {
-  const [info, status] = await Promise.all([
-    cli(['api', 'GET', '/open-apis/bot/v3/info', '--as', 'bot']),
-    cli(['auth', 'status', '--json']),
-  ]);
-  const ids = [info.data?.open_id, status.appId].filter(Boolean);
-  if (ids.length < 2) throw new LarkError('bot/v3/info 或 auth status 没给 id（应用开了机器人能力没有？）');
-  return { name: info.data?.app_name || '机器人', ids };
+/** 某个应用的机器人。bot/v3/info 不要任何 scope，应用开了机器人能力就行 */
+export async function botIdentity(app: string): Promise<Bot> {
+  const info = await cli(['api', 'GET', '/open-apis/bot/v3/info', ...ident(botAs(app))]);
+  if (!info.data?.open_id) throw new LarkError(`bot/v3/info 没给 ${app} 的 open_id（应用开了机器人能力没有？）`);
+  return { name: info.data.app_name || '机器人', app, ids: [info.data.open_id, app] };
+}
+
+/** lark-cli 里配了的应用（`lark-cli profile list`），一个应用一个机器人 */
+export async function larkApps(): Promise<{ name: string; appId: string }[]> {
+  const r = await cli(['profile', 'list']);
+  return Array.isArray(r) ? r : [];
+}
+
+/** 这个机器人进了哪些群（chat_id）。要 `im:chat:read` */
+export async function botChats(app: string): Promise<string[]> {
+  const r = await cli(['im', '+chat-list', ...ident(botAs(app)), '--page-size', '100', '--page-all']);
+  return (r.data?.chats ?? []).map((c: any) => c.chat_id);
 }
 
 /**
- * 长连接收事件：`lark-cli event consume <key> --as bot`，stdout 一行一个 JSON。
+ * 长连接收事件：`lark-cli event consume <key> --as bot`，stdout 一行一个 JSON。一个应用一条，互不影响。
  *
  *   - **stdin 要一直开着**：它把 stdin EOF 当成"该退了"（给 AI 子进程调用设计的）
  *   - 挂了就隔一会儿重连，越挂越久（5 秒翻倍到 5 分钟）；连上跑过一分钟算恢复，间隔归位
@@ -348,13 +378,13 @@ export async function botIdentity(): Promise<Bot> {
  *
  * 返回停止函数。
  */
-export function consume(key: string, onEvent: (e: any) => void, log: (s: string) => void): () => void {
+export function consume(key: string, app: string, onEvent: (e: any) => void, log: (s: string) => void): () => void {
   let child: ChildProcess | null = null;
   let stopped = false;
   let wait = 5_000;
   const start = () => {
     const t0 = Date.now();
-    const c = spawn(bin('lark-cli'), ['event', 'consume', key, '--as', 'bot'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const c = spawn(bin('lark-cli'), ['event', 'consume', key, ...ident(botAs(app))], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     child = c;
     createInterface({ input: c.stdout! }).on('line', (l) => {
       if (!l.trim()) return;
@@ -384,8 +414,8 @@ export function consume(key: string, onEvent: (e: any) => void, log: (s: string)
  * lark-cli 当前以谁的身份登录（open_id）、授了哪些 scope。没以用户身份登录就是空的。
  * open_id 就是"我"：搜 @我、以我的身份发卡片用的都是这个用户，所以不让手填 —— 填错了只会静默地什么都不回。
  */
-export async function userAuth(): Promise<{ openId: string; scopes: string[] }> {
+export async function userAuth(): Promise<{ openId: string; scopes: string[]; appId: string }> {
   const r = await cli(['auth', 'status', '--json']);
   const u = r.identities?.user;
-  return { openId: String(u?.openId ?? ''), scopes: String(u?.scope ?? '').split(/\s+/).filter(Boolean) };
+  return { appId: String(r.appId ?? ''), openId: String(u?.openId ?? ''), scopes: String(u?.scope ?? '').split(/\s+/).filter(Boolean) };
 }

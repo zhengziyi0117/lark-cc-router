@@ -629,6 +629,7 @@ button.link:hover{text-decoration:underline;background:none}
 .chatctl-tpl{display:flex;align-items:center;gap:8px;flex:1 1 11rem;min-width:0}
 .chatctl select{flex:1;min-width:0;height:28px;padding:2px 6px;font-size:12.5px}
 .chatctl button{flex:none;padding:3px 7px}
+.chatctl .chatctl-oc{flex:1 0 100%}
 .chatctl .warn{font-size:11.5px;flex-basis:100%}
 .chatctl .warn:empty{display:none}
 /* 顶栏「设置」上的小圆点：有 MCP 要重新授权 */
@@ -865,6 +866,12 @@ function argSummary(input) {
   return typeof input === 'string' ? oneLine(input).slice(0, 140) : '';
 }
 const chatOf = (id) => (allChats || []).find((c) => c.chatId === id);
+let bots = [];             // 配了的机器人 [{ app, name }]，主应用的在前。一个的时候页面上不提「哪个」
+const botName = (app) => bots.find((b) => b.app === app)?.name || app;
+/** 这个群没人 @ 的时候（定时任务、oncall）由哪个机器人发 */
+const botOf = (chatId) => cfg?.bot.apps?.[chatId] || bots[0]?.app;
+/** 作业是哪个机器人接的：配了几个才写名字。老记录没记，是主应用的 */
+const botTag = (j) => '@' + (bots.length > 1 ? botName(j.bot || bots[0].app) : '机器人');
 /** 不是群消息的作业叫什么：定时任务 / 网页追问 / 试跑 */
 const trialName = (j) => j.cron ? '定时 · ' + j.cron : j.reply || j.quiet ? '网页追问' : '试跑';
 /* 定时任务挂在会话上（chatId 空 = 发给自己，放在「全部作业」页） */
@@ -1008,6 +1015,7 @@ function stats(chatId) {
 
 /* ---------- 中列：这个会话 + 它的作业 ---------- */
 function renderMid() {
+  if (document.activeElement?.id === 'oc-prefix') return;   // 正在填前缀：来个事件就重画会把打了一半的字冲掉，失焦再画
   const head = $('ghead');
   head.textContent = '';
   const isAll = !grp;
@@ -1127,7 +1135,8 @@ function renderMid() {
     if (j.test && !g.some((x) => !x.test)) meta.append(el('span', 'jtrial', trialName(j)));
     else {
       const src = g.find((x) => !x.test) || j;
-      if (src.mode === 'bot') meta.append(el('span', 'pill', '@机器人'));
+      if (src.mode === 'bot') meta.append(el('span', 'pill', botTag(src)));
+      if (src.oncall) meta.append(el('span', 'pill', 'oncall'));
       const whos = [...new Set(g.filter((x) => !x.test).map((x) => x.who))];
       meta.append(el('span', null, whos.slice(0, 2).join('、') + (whos.length > 2 ? ` 等 ${whos.length} 人` : '')));
       // 单聊里发问的人就是会话本身，照写会得到"张三 ▸ 张三"；没项目也别挂个"▸ —"
@@ -1154,7 +1163,7 @@ const tag = (text, cls) => el('span', 'tag' + (cls ? ' ' + cls : ''), text);
 /** 列表上这一串挂的标签拼成一句，给搜索用：搜「定时」「失败」「@机器人」「没发出」、定时任务名都能筛 */
 function tagWords(g) {
   const j = g.at(-1), src = g.find((x) => !x.test);
-  return [st(j), isFail(j) && '失败', g[0].cron && '定时', j.test && trialName(j), src && (src.mode === 'bot' ? '@机器人' : '@我'),
+  return [st(j), isFail(j) && '失败', g[0].cron && '定时', j.test && trialName(j), src && (src.mode === 'bot' ? '@机器人 ' + botTag(src) : '@我'), src?.oncall && 'oncall',
     g.length > 1 && `${g.length} 问`, j.judgeMeta?.injection >= 0.5 && '疑似注入', j.judgeMeta?.urgency?.level && '紧急·' + j.judgeMeta.urgency.level,
     threadChip(j).textContent].filter(Boolean).join(' ');
 }
@@ -1178,7 +1187,7 @@ function ctlSummary(chatId) {
   const n = schedsOf(chatId).length;
   if (!chatId) return '定时任务 · 发给自己' + (n ? ` ${n} 个` : '：没有');
   const bits = MODES.filter(([k]) => cfg?.[k].on && (chatId in cfg[k].chats || covered(cfg[k], chatId)))
-    .map(([k, name]) => `${name} ${cfg[k].resolved?.[chatId]?.template || cfg[k].defaultTemplate}`);
+    .map(([k, name]) => `${cfg[k].apps?.[chatId] ? '@' + botName(cfg[k].apps[chatId]) : name}${chatId in (cfg[k].oncall || {}) ? ' + 新话题' : ''} ${cfg[k].resolved?.[chatId]?.template || cfg[k].defaultTemplate}`);
   if (n) bits.push(`定时 ${n}`);
   return bits.join(' · ') || '没开自动回';
 }
@@ -1234,8 +1243,8 @@ function renderDetail() {
   const isBot = j.mode === 'bot';
   // 机器人的私聊不在我的会话列表里，认不出是私聊 —— 那就照群写，名字退回 id
   const dm = !j.test && isP2P(j.chatId);
-  const whom = isBot ? '@机器人' : '@你';
   const src = g.find((x) => !x.test);
+  const whom = src?.oncall ? '新开的话题' : isBot ? '@机器人' : '@你';
   h.appendChild(el('h2', null, !src ? (g[0].cron ? '定时任务「' + g[0].cron + '」' : j.reply || j.quiet ? '网页追问' : '手动试跑') : dm ? `${src.who} 在私聊里 ${whom}` : `${src.who} 在「${chatName(src.chatId)}」${whom}`));
   // 标题底下一行：什么时候 · 私聊还是群 · 几问 · 飞书那边发没发，右边是按钮。别的都在侧栏
   const tb = el('div', 'toolbar');
@@ -1363,7 +1372,7 @@ function emptyState() {
   const off = (k, name) => { const a = el('button', 'link', '去打开'); a.onclick = () => openSettings(MODE_PANE[k]); p.append(`「${name}」关着，`, a, '。 '); };
   if (cfg) {
     if (cfg.user.on) p.append(`@我 盯着${scopeText(cfg.user)}，每 ${Math.round(cfg.pollMs / 1000)} 秒看一次：有人 @你，就自动跑一次，结论以你的身份回过去。 `); else off('user', '@我');
-    if (cfg.bot.on) p.append(`@机器人 管着${scopeText(cfg.bot)}：有人 @它 或私聊它，马上跑，机器人回流式卡片。`); else off('bot', '@机器人');
+    if (cfg.bot.on) p.append(`@机器人 管着${scopeText(cfg.bot)}：有人 @它${cfg.bot.trigger === 'any' ? ' 或私聊它' : ''}，马上跑，机器人回流式卡片。`); else off('bot', '@机器人');
   }
   d.appendChild(p);
   return d;
@@ -1484,7 +1493,7 @@ function turnNode({ job, prompt, t, events }, i) {
   const u = el('div', 'umsg');
   const head = el('div', 'uhead');
   head.append(el('b', null, !job ? '网页上问的' : job.test ? trialName(job) : job.who), el('span', null, fullTime(job?.startedAt || t)));
-  if (job?.mode === 'bot' && !job.test) head.append(el('span', 'pill', '@机器人'));
+  if (job?.mode === 'bot' && !job.test) head.append(el('span', 'pill', botTag(job)));
   if (job && (!job.posted || job.sendError || job.reply)) head.append(threadChip(job));
   const q = job ? job.q : askOf(prompt);
   const bubble = el('div', 'ububble');
@@ -1703,7 +1712,7 @@ function renderSide(g, turns, session, t, same) {
   const ended = g.filter((x) => x.endedAt);
   // 会话、开始时间在标题和标题下那行里已经有了，这里不重复
   kv(sec('概要'), [
-    ['入口', src ? (src.mode === 'bot' ? '@机器人（机器人回）' : '@我（以你的身份回）') : j.cron ? '定时任务（' + (j.mode === 'bot' ? '机器人发' : '以你的身份发') + '）' : '网页'],
+    ['入口', src ? (src.oncall ? '新话题（机器人回）' : src.mode === 'bot' ? botTag(src) + '（机器人回）' : '@我（以你的身份回）') : j.cron ? '定时任务（' + (j.mode === 'bot' ? '机器人发' : '以你的身份发') + '）' : '网页'],
     ['提问', [...new Set(g.map(asker))].join('、')],
     ['最近', g.length > 1 && fullTime(j.startedAt)],
     ['总耗时', ended.length && dur(ended.reduce((n, x) => n + x.endedAt - x.startedAt, 0))],
@@ -1876,7 +1885,7 @@ es.onmessage = (e) => {
     }
     else if (!draft && hashPane() !== undefined) openSettings(hashPane());
     if (draft) loadSetup();   // 模板换了执行器，向导要查的东西跟着变
-    renderStatus(); loadChats(); renderAll();
+    renderStatus(); loadChats(); loadBots(); renderAll();
   } else if (m.type === 'job') {
     const j = jobs.get(m.job.id) || { events: [] };
     Object.assign(j, m.job);
@@ -1937,6 +1946,10 @@ function renderStatus() {
 }
 
 /* ---------- 会话列表 / 项目候选 ---------- */
+async function loadBots() {
+  try { bots = (await fetch('/api/bots').then((r) => r.json())).bots || []; } catch (e) { return; }   // 拿不到就当只有一个
+  if (bots.length > 1) { renderGroups(); renderMid(); renderDetail(); }
+}
 async function loadChats() {
   if (!allChats) {
     try { const d = await fetch('/api/chats').then((r) => r.json()); allChats = d.chats ?? []; chatsErr = d.error || ''; }
@@ -2022,7 +2035,7 @@ let ownPush = 0;           // 自己存完服务端会推一份配置回来：�
 let saveErr = '';          // 上一次没存上的原因；改好了下次自动再存
 
 /** 服务端配置 → 可编辑的副本 */
-const modeDraft = (m) => ({ on: m.on, defaultTemplate: m.defaultTemplate, chats: { ...m.chats }, allP2p: m.allP2p, allGroups: m.allGroups });
+const modeDraft = (m) => ({ on: m.on, defaultTemplate: m.defaultTemplate, chats: { ...m.chats }, allP2p: m.allP2p, allGroups: m.allGroups, trigger: m.trigger });
 const editable = () => ({
   user: modeDraft(cfg.user), bot: modeDraft(cfg.bot),
   pollMs: cfg.pollMs, maxJobs: cfg.maxJobs,
@@ -2091,7 +2104,7 @@ function changes() {
   if (JSON.stringify(draft.apis) !== JSON.stringify(saved.apis)) out.add(CC);
   for (const k of ['user', 'bot']) {
     const d = draft[k], s = saved[k];
-    if (['on', 'allP2p', 'allGroups'].some((f) => d[f] !== s[f]) || (renamed[d.defaultTemplate] || d.defaultTemplate) !== s.defaultTemplate
+    if (['on', 'allP2p', 'allGroups', 'trigger'].some((f) => d[f] !== s[f]) || (renamed[d.defaultTemplate] || d.defaultTemplate) !== s.defaultTemplate
       || (k === 'user' && draft.pollMs !== saved.pollMs)) out.add(MODE_PANE[k]);
   }
   const origins = new Set();
@@ -2181,7 +2194,7 @@ function renderNav() {
   back.title = '回到主界面（Esc）'; back.onclick = closeSettings;
   nav.append(back, el('div', 'navtitle', '设置'));
   nav.appendChild(navItem(GENERAL, '常规', '飞书 · 代理 · 同时跑', dirty.has(GENERAL)));
-  nav.appendChild(navItem(ENTRY, '入口', [draft.user.on ? '@我' : '', draft.bot.on ? '@机器人' : ''].filter(Boolean).join(' · ') || '都关着', dirty.has(ENTRY)));
+  nav.appendChild(navItem(ENTRY, '入口', [draft.user.on ? '本人' : '', draft.bot.on ? '机器人' : ''].filter(Boolean).join(' · ') || '都关着', dirty.has(ENTRY)));
   nav.appendChild(navItem(JUDGE, '判定', draft.decisionApi.on ? 'Google' : draft.decisionApi.llm.baseUrl ? '自己填的接口' : 'API 来源', dirty.has(JUDGE)));
   nav.appendChild(navItem(REPO, '代码仓库', '工作区 · git', false));
   // 执行器：两边同一个结构（装没装、账号 / 连接、插件 / MCP）。没有模板在用的灰掉，它的问题也不标
@@ -2437,7 +2450,7 @@ function entryRisks(k, m) {
   const out = new Map();
   const add = (tn, who) => { if (draft.templates[tn] && !isReadOnly(draft.templates[tn])) out.set(tn, [...(out.get(tn) || []), who]); };
   if (m.allGroups) add(m.defaultTemplate, '所有群里 @' + (k === 'bot' ? '机器人' : '我') + ' 的人');
-  if (m.allP2p && k === 'bot') add(m.defaultTemplate, '任何私聊机器人的人');
+  if (m.allP2p && k === 'bot') add(m.defaultTemplate, m.trigger === 'any' ? '任何私聊机器人的人' : '任何在私聊里 @机器人 的人');
   const groups = Object.entries(m.chats).filter(([id]) => !isP2P(id));
   const byTpl = new Map();
   for (const [, tn] of groups) {
@@ -2452,14 +2465,14 @@ function entryRisks(k, m) {
  * 入口：一张表，列是 @我 / @机器人，行是开关 → 私聊 → 群 → 默认模板 → 收消息，两边同一行对齐。
  * 两个入口流程不一样（谁的身份、怎么收消息），排查是同一套执行器、同一个模板库
  */
-const ENTRIES = [['user', '@我'], ['bot', '@机器人']];
+const ENTRIES = [['user', '本人'], ['bot', '机器人']];
 function paneEntries(head, body) {
   head.appendChild(el('h2', null, '入口'));
   const g = el('div', 'emx');
   g.appendChild(el('div', 'eh'));
   for (const [k, title] of ENTRIES) {
     const h = el('div', 'eh'), sub = el('p', 'hint');
-    sub.append(k === 'user' ? '以你本人回 · ' : '以机器人' + (cfg.bot.name ? '「' + cfg.bot.name + '」' : '') + '回 · ', goLink(k === 'user' ? '换账号' : '换应用', LARK));
+    sub.append(k === 'user' ? '以你的身份回 · ' : '以机器人' + (cfg.bot.name ? '「' + cfg.bot.name + '」' : '') + '回 · ', goLink(k === 'user' ? '换账号' : '换应用', LARK));
     h.append(el('h3', null, title), sub);
     g.appendChild(h);
   }
@@ -2475,11 +2488,20 @@ function paneEntries(head, body) {
   };
   const flip = (m, f, on, off) => sw(m[f], m[f] ? on : off, (v) => { m[f] = v; touch(); rerenderPane(); });
   line('开启', (k, m) => flip(m, 'on', '开着', '关着'), true);
+  line('触发方式', (k, m) => {
+    if (k === 'user') return ['@ 你才回', '私聊、群都是。不 @ 的话你跟人正常聊天也会被接过去'];
+    const s = el('select'); s.setAttribute('aria-label', '机器人的触发方式');
+    s.append(new Option('@ 它才回', 'at'), new Option('有消息就回', 'any'));
+    s.value = m.trigger || 'at';
+    s.onchange = () => { m.trigger = s.value; touch(); rerenderPane(); };
+    return [s, m.trigger === 'any' ? '私聊里每条都回（「在吗」也算，模板最好开「先判定」）；群里还是要 @' : '私聊、群都要 @ 它',
+      'oncall 群新开的话题不用 @，在会话顶部单独开'];
+  });
   line('私聊', (k, m) => flip(m, 'allP2p', '全部私聊', '只回开了的'));
   line('群', (k, m) => [flip(m, 'allGroups', '全部群', '只回开了的'),
     m.allGroups && k === 'user' && el('p', 'hint bad', '你在的每个群有人 @你 都会跑')]);
   line('默认模板', (k, m) => {
-    const s = el('select'); s.setAttribute('aria-label', (k === 'user' ? '@我' : '@机器人') + ' 默认模板');
+    const s = el('select'); s.setAttribute('aria-label', (k === 'user' ? '本人' : '机器人') + '的默认模板');
     for (const name of Object.keys(draft.templates)) s.appendChild(new Option(name, name));
     s.value = m.defaultTemplate;
     s.onchange = () => { m.defaultTemplate = s.value; touch(); rerenderPane(); };
@@ -2496,7 +2518,7 @@ function paneEntries(head, body) {
   body.appendChild(g);
 
   const n = (k) => Object.keys(draft[k].chats).length;
-  body.appendChild(el('p', 'hint', '「只回开了的」= 只回在主界面会话头上单独打开的（@我 ' + n('user') + ' 个，@机器人 ' + n('bot') + ' 个）。'));
+  body.appendChild(el('p', 'hint', '「只回开了的」= 只回在主界面会话头上单独打开的（本人 ' + n('user') + ' 个，机器人 ' + n('bot') + ' 个）。'));
   // 够得着的模板里不是只读的：别人发的消息能让它动手。默认模板管整类放开的那些会话，单独选的管各自的会话
   const risky = ENTRIES.flatMap(([k, title]) => draft[k].on ? entryRisks(k, draft[k]).map((r) => [title, ...r]) : []);
   if (risky.length) {
@@ -3483,17 +3505,19 @@ function chatCtl(chatId) {
   return wrap;
 }
 
+let ctlErr = null;   // { chatId, mode, text }：上次改失败的原因（重画后接着显示，跟 schedErr 一个做法）
+
 /** 一个入口在这个会话上：开不开 + 用哪个模板。被「所有私聊 / 所有群」盖住的开关是灰的 */
 function modeRow(chatId, mode, name) {
   const m = cfg[mode];
   const row = el('div', 'chatctl');
   const all = covered(m, chatId);
   const on = chatId in m.chats || all;
-  const msg = el('span', 'warn');
+  const msg = el('span', 'warn', ctlErr?.chatId === chatId && ctlErr.mode === mode ? ctlErr.text : '');
   const send = async (body) => {
-    msg.textContent = '';
+    msg.textContent = ''; ctlErr = null;
     const d = await post('/api/chat', { chatId, mode, ...body }).catch((e) => ({ error: e.message }));
-    if (!d.ok) { msg.textContent = d.error; renderMid(); setTimeout(() => { msg.textContent = d.error; }, 0); }
+    if (!d.ok) { ctlErr = { chatId, mode, text: d.error }; renderMid(); }
     // 成功就等服务端推新配置过来重画
   };
   const s = sw(on, name + ' ' + (on ? '自动回' : '没开自动回'), (v) => send({ on: v }));
@@ -3516,6 +3540,34 @@ function modeRow(chatId, mode, name) {
     const tpl = el('span', 'chatctl-tpl');
     tpl.append(sel, edit);
     row.appendChild(tpl);
+    // 配了几个机器人：这个群用哪个。私聊不用选，私聊的是谁就是谁
+    if (mode === 'bot' && chatOf(chatId)?.mode === 'group' && (bots.length > 1 || m.apps?.[chatId])) {
+      const cur = m.apps?.[chatId] || '';
+      const pick = el('select', 'chatctl-oc'); pick.setAttribute('aria-label', '这个群用哪个机器人');
+      pick.append(new Option('机器人：@ 了哪个就哪个回', ''), ...bots.map((b) => new Option('机器人：只用「' + b.name + '」', b.app)));
+      if (cur && !bots.some((b) => b.app === cur)) pick.append(new Option('机器人：' + cur + '（lark-cli 里没有了）', cur));
+      pick.value = cur;
+      pick.title = '指定了就只有它回，定时任务、oncall 新话题也由它发；没指定的这两样用「' + (bots[0]?.name || '主应用') + '」';
+      pick.onchange = () => { pick.disabled = true; send({ app: pick.value }); };   // 要去飞书查它在不在群里，一两秒
+      row.appendChild(pick);
+    }
+    // oncall 群：新开的话题没 @ 机器人也接。私聊没有话题
+    if (mode === 'bot' && chatOf(chatId)?.mode === 'group') {
+      const cur = m.oncall?.[chatId];   // undefined = 没开，'' = 全回
+      const oc = sw(cur !== undefined, '新话题不用 @ 也回', (v) => send({ oncall: v && '' }));
+      oc.classList.add('chatctl-oc');
+      oc.title = `给 oncall 群用：有人新开话题，机器人就自动回，最多等 ${Math.ceil(cfg.pollMs / 60_000)} 分钟（应用开了「获取群组中所有消息」就是马上回）。得先把它拉进群，话题里接着问还是要 @ 它`;
+      row.appendChild(oc);
+      if (cur !== undefined) {
+        const p = el('input', 'chatctl-oc'); p.id = 'oc-prefix'; p.value = cur;
+        p.placeholder = '只回这些开头的，逗号隔开；空 = 全回';
+        p.title = '比如：订单,【线上】。开头的 @谁、换行会跳过，不分大小写';
+        p.setAttribute('aria-label', '只回以这些开头的新话题');
+        p.onchange = () => send({ oncall: p.value });
+        p.onblur = () => setTimeout(renderMid, 250);   // 打字时欠的重画补上；等一下，别把正在点的东西换掉
+        row.appendChild(p);
+      }
+    }
   }
   row.appendChild(msg);
   return row;
@@ -3629,7 +3681,7 @@ function openSched(name, chatId = '') {
   tplNote(x.template, tplHint);
   who.onchange = () => { if (who.value) x.mode = 'bot'; else delete x.mode; whoHint.textContent = whoText(); };
   const whoText = () => x.mode === 'bot'
-    ? (where ? '机器人得在这个群里。群里在卡片的话题里 @机器人 追问能接着这次查' : '机器人私聊你')
+    ? (where ? (bots.length > 1 ? '「' + botName(botOf(where)) + '」发，它' : '机器人') + '得在这个群里。群里在卡片的话题里 @机器人 追问能接着这次查' : '机器人私聊你')
     : (where ? '以你的身份发。群里在卡片的话题里 @你 追问能接着这次查（这个会话得开着 @我 自动回）' : '以你的身份发给你自己');
   const whoHint = el('p', 'hint', whoText());
   const g = el('div', 'grid2');
