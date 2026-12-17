@@ -2488,17 +2488,17 @@ function paneEntries(head, body) {
   };
   const flip = (m, f, on, off) => sw(m[f], m[f] ? on : off, (v) => { m[f] = v; touch(); rerenderPane(); });
   line('开启', (k, m) => flip(m, 'on', '开着', '关着'), true);
-  line('触发方式', (k, m) => {
-    if (k === 'user') return ['@ 你才回', '私聊、群都是。不 @ 的话你跟人正常聊天也会被接过去'];
-    const s = el('select'); s.setAttribute('aria-label', '机器人的触发方式');
+  // 触发方式跟着私聊 / 群各自那一格走：群里一直要 @（oncall 新话题除外），只有机器人的私聊能改成有消息就回
+  line('私聊', (k, m) => {
+    if (k === 'user') return [flip(m, 'allP2p', '全部私聊', '只回开了的'), '@ 你才回。不 @ 的话你跟人正常聊天也会被接过去'];
+    const s = el('select'); s.setAttribute('aria-label', '机器人私聊的触发方式');
     s.append(new Option('@ 它才回', 'at'), new Option('有消息就回', 'any'));
     s.value = m.trigger || 'at';
     s.onchange = () => { m.trigger = s.value; touch(); rerenderPane(); };
-    return [s, m.trigger === 'any' ? '私聊里每条都回（「在吗」也算，模板最好开「先判定」）；群里还是要 @' : '私聊、群都要 @ 它',
-      'oncall 群新开的话题不用 @，在会话顶部单独开'];
+    return [flip(m, 'allP2p', '全部私聊', '只回开了的'), s, m.trigger === 'any' && '每条都回（「在吗」也算），模板最好开「先判定」'];
   });
-  line('私聊', (k, m) => flip(m, 'allP2p', '全部私聊', '只回开了的'));
   line('群', (k, m) => [flip(m, 'allGroups', '全部群', '只回开了的'),
+    k === 'user' ? '@ 你才回' : '@ 它才回。oncall 群新开的话题不用 @，在会话顶部单独开',
     m.allGroups && k === 'user' && el('p', 'hint bad', '你在的每个群有人 @你 都会跑')]);
   line('默认模板', (k, m) => {
     const s = el('select'); s.setAttribute('aria-label', (k === 'user' ? '本人' : '机器人') + '的默认模板');
