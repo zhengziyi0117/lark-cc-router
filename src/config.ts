@@ -29,6 +29,9 @@ export type PermissionMode = (typeof PERMISSION_MODES)[number];
 export type Agent = 'claude' | 'codex' | 'acp';
 export const CODEX_SANDBOXES = ['read-only', 'workspace-write', 'danger-full-access'] as const;
 export type CodexSandbox = (typeof CODEX_SANDBOXES)[number];
+/** Codex 的审批策略（approvalPolicy）。要审批的交给 Codex 自动审核（auto_review），飞书里没人点 */
+export const CODEX_APPROVALS = ['untrusted', 'on-request', 'never'] as const;
+export type CodexApproval = (typeof CODEX_APPROVALS)[number];
 
 /* ------------------------------------------------------------------ *
  * 两级配置，各司其职：
@@ -105,13 +108,17 @@ export interface Api {
 export interface Template {
   agent?: Agent;
   codexSandbox?: CodexSandbox;
+  /** 不填：workspace-write 沙箱用 on-request，别的用 never（以前按沙箱定死的） */
+  codexApproval?: CodexApproval;
   codexEffort?: string;
   /** Codex 速度档（service tier）：priority = Fast，default = 标准。不填跟随 Codex 配置 */
   codexTier?: string;
-  /** ACP 执行器的启动命令，比如 `agy acp`（见 acp.ts） */
-  acpCommand?: string;
-  /** ACP 权限档位：不填 = 只读，auto = 可改，all = 全放开（见 acp.ts 的 allow） */
-  acpPermission?: 'auto' | 'all';
+  /** 用哪个 ACP harness（顶层 acp 表里的名字，见 acp.ts） */
+  acpAgent?: string;
+  /** ACP 的权限：它自己的会话模式 id（检测报的，比如 cxb 的 plan / smart_approval）。不填用认得的安全模式（见 acp.ts 的 SAFE） */
+  acpMode?: string;
+  /** ACP 推理强度：它报的 thought_level 选项值。不填跟它的默认 */
+  acpEffort?: string;
   /** 查哪个项目 */
   project?: string;
   /**
@@ -143,10 +150,14 @@ export interface Resolved {
   template: string;
   agent: Agent;
   codexSandbox: CodexSandbox;
+  codexApproval: CodexApproval;
   codexEffort?: string;
   codexTier?: string;
+  acpAgent?: string;
+  /** acpAgent 在 acp 表里对应的启动命令；没选 / 删了是空串 */
   acpCommand?: string;
-  acpPermission?: 'auto' | 'all';
+  acpMode?: string;
+  acpEffort?: string;
   project: string;
   model: string;
   permissionMode: PermissionMode;
@@ -240,6 +251,8 @@ export interface Config {
   schedules: Schedule[];
   /** 代理（设置「常规」里选）。没有 = 跟启动时的环境变量，见 proxy.ts */
   proxy?: ProxyConfig;
+  /** ACP harness：名字 → 启动命令（`cxb acp`、`agy acp`）。设置 → ACP 里登记，模板按名字选用（acpAgent） */
+  acp?: Record<string, string>;
 }
 
 /**
@@ -250,7 +263,7 @@ export type Scope = Config & Mode;
 export const scopeOf = (cfg: Config, mode: ModeName): Scope => ({ ...cfg, ...cfg[mode] });
 
 /** web UI 能改的那部分 —— 服务端校验和前端表单共用这一个形状 */
-export type EditableConfig = Pick<Config, 'templates' | 'user' | 'bot' | 'pollMs' | 'maxJobs'>;
+export type EditableConfig = Pick<Config, 'templates' | 'user' | 'bot' | 'pollMs' | 'maxJobs' | 'acp'>;
 
 /** 老格式留在顶层的场景字段，migrate 会把它们提到模板上 */
 const LEGACY_SCENARIO_KEYS = ['project', 'permissionMode', 'self', 'claudeArgs', 'systemPrompt'] as const;
@@ -276,7 +289,7 @@ export function expandProject(p: string): string {
 }
 
 /** 会话实际生效的配置：就是它选的那个模板（选的模板没了就用默认的） */
-export function resolveChat(cfg: Pick<Scope, 'chats' | 'templates' | 'defaultTemplate' | 'apis'>, chatId: string): Resolved {
+export function resolveChat(cfg: Pick<Scope, 'chats' | 'templates' | 'defaultTemplate' | 'apis'> & Pick<Partial<Config>, 'acp'>, chatId: string): Resolved {
   const pick = cfg.chats[chatId];
   const name = pick && cfg.templates[pick] ? pick : cfg.defaultTemplate;
   const t = cfg.templates[name] ?? {};
@@ -284,9 +297,10 @@ export function resolveChat(cfg: Pick<Scope, 'chats' | 'templates' | 'defaultTem
     template: name,
     agent: t.agent === 'codex' || t.agent === 'acp' ? t.agent : 'claude',
     codexSandbox: CODEX_SANDBOXES.includes(t.codexSandbox!) ? t.codexSandbox! : 'read-only',
+    codexApproval: CODEX_APPROVALS.includes(t.codexApproval!) ? t.codexApproval! : t.codexSandbox === 'workspace-write' ? 'on-request' : 'never',
     ...(t.agent === 'codex' && t.codexEffort && { codexEffort: t.codexEffort }),
     ...(t.agent === 'codex' && t.codexTier && { codexTier: t.codexTier }),
-    ...(t.agent === 'acp' && { acpCommand: t.acpCommand ?? '', ...(t.acpPermission && { acpPermission: t.acpPermission }) }),
+    ...(t.agent === 'acp' && { acpAgent: t.acpAgent ?? '', acpCommand: (t.acpAgent && cfg.acp?.[t.acpAgent]) || '', ...(t.acpMode && { acpMode: t.acpMode }), ...(t.acpEffort && { acpEffort: t.acpEffort }) }),
     project: t.project ?? '',
     model: t.model ?? '',
     permissionMode: t.permissionMode ?? 'auto',
@@ -439,6 +453,21 @@ export function migrate(raw: Record<string, any>): Record<string, any> {
   }
   delete raw.judges; delete raw.gateways; delete raw.judgeGateway;
 
+  // 0.2.20 的 ACP 模板直接写启动命令（acpCommand）→ 登记成 harness（名字取命令的第一个词），模板按名字选用
+  for (const t of Object.values<any>(raw.templates ?? {})) {
+    if (!t || typeof t.acpCommand !== 'string') continue;
+    const cmd = t.acpCommand.trim();
+    raw.acp = raw.acp && typeof raw.acp === 'object' ? raw.acp : {};
+    const found = Object.keys(raw.acp).find((k) => raw.acp[k] === cmd);
+    const base = cmd.split(/\s+/)[0]?.split(/[\\/]/).pop() || 'acp';
+    let name = found ?? base;
+    for (let i = 2; !found && raw.acp[name]; i++) name = base + i;
+    if (cmd) { raw.acp[name] = cmd; t.acpAgent ??= name; }
+    delete t.acpCommand;
+  }
+  // 0.2.20 的三档（acpPermission）→ 改成直接选它的模式。各家模式名不知道，去掉 = 落回最安全的默认
+  for (const t of Object.values<any>(raw.templates ?? {})) if (t && typeof t === 'object') delete t.acpPermission;
+
   // 一个默认网关 + 模板各自的网关 → 一张按顺序用的 API 来源表；配了自己网关的模板固定用它
   const apis: Api[] = Array.isArray(raw.apis) ? raw.apis : [];
   const add = (gw: Gateway, name: string): string => {
@@ -531,6 +560,12 @@ const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
  * 这个口子只监听回环，但改的是「全权限 CC 跑在哪、带什么权限」的开关，值得过一遍。
  */
 export function sanitizeConfig(body: any, cfg: Config): EditableConfig {
+  // ACP harness 表：没传 = 不动。名字不带换行、不超过 32 字，命令一行
+  const acp: Record<string, string> = {};
+  for (const [k, v] of Object.entries(body?.acp && typeof body.acp === 'object' ? body.acp : cfg.acp ?? {})) {
+    const name = k.trim(), cmd = typeof v === 'string' ? v.trim() : '';
+    if (/^[^\n]{1,32}$/.test(name) && /^[^\n]{1,512}$/.test(cmd)) acp[name] = cmd;
+  }
   const templates: Record<string, Template> = {};
   for (const [name, v] of Object.entries(body?.templates ?? {})) {
     const key = name.trim();
@@ -538,8 +573,10 @@ export function sanitizeConfig(body: any, cfg: Config): EditableConfig {
     const o = (v ?? {}) as any;
     const t: Template = {};
     if (o.agent === 'codex' || o.agent === 'acp') t.agent = o.agent;
-    if (o.agent === 'acp' && typeof o.acpCommand === 'string' && /^[^\n]{1,512}$/.test(o.acpCommand.trim())) t.acpCommand = o.acpCommand.trim();
-    if (o.agent === 'acp' && ['auto', 'all'].includes(o.acpPermission)) t.acpPermission = o.acpPermission;
+    if (o.agent === 'acp' && typeof o.acpAgent === 'string' && acp[o.acpAgent.trim()]) t.acpAgent = o.acpAgent.trim();
+    if (o.agent === 'acp' && typeof o.acpMode === 'string' && /^[\w.-]{1,64}$/.test(o.acpMode.trim())) t.acpMode = o.acpMode.trim();
+    if (o.agent === 'acp' && typeof o.acpEffort === 'string' && /^[\w.-]{1,64}$/.test(o.acpEffort.trim())) t.acpEffort = o.acpEffort.trim();
+    if (o.agent === 'codex' && CODEX_APPROVALS.includes(o.codexApproval)) t.codexApproval = o.codexApproval;
     if (o.codexSandbox !== 'read-only' && CODEX_SANDBOXES.includes(o.codexSandbox)) t.codexSandbox = o.codexSandbox;
     if (typeof o.codexEffort === 'string' && /^[\w-]{1,64}$/.test(o.codexEffort)) t.codexEffort = o.codexEffort;
     if (typeof o.codexTier === 'string' && /^[\w-]{1,64}$/.test(o.codexTier)) t.codexTier = o.codexTier;
@@ -588,6 +625,7 @@ export function sanitizeConfig(body: any, cfg: Config): EditableConfig {
 
   return {
     templates,
+    ...(Object.keys(acp).length ? { acp } : {}),
     user: mode(body?.user, cfg.user),
     bot: { ...mode(body?.bot, cfg.bot), ...(Object.keys(oncall).length ? { oncall } : {}), ...(Object.keys(apps).length ? { apps } : {}), ...((body?.bot?.trigger ?? cfg.bot.trigger) === 'any' ? { trigger: 'any' as const } : {}) },
     pollMs: num(body?.pollMs, 3_000, 3_600_000, cfg.pollMs),

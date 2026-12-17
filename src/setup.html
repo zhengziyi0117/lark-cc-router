@@ -52,7 +52,7 @@ dialog.ask{border:0;border-radius:14px;padding:18px;width:min(420px,calc(100vw -
 dialog.ask::backdrop{background:rgba(31,30,28,.4)}
 dialog.ask p{margin:0 0 16px;line-height:1.6}
 dialog.ask form>div{display:flex;justify-content:flex-end;gap:8px}
-button.ghost{background:none;border-color:transparent;color:var(--ink-2);padding:4px 7px}
+button.ghost{background:none;border-color:transparent;color:var(--ink-2);padding:4px 8px}
 button.ghost:hover{background:var(--sunk);color:var(--ink)}
 button.danger:hover{border-color:var(--bad);color:var(--bad)}
 /* 慢操作进行中：按钮里转个圈，比灰掉更像「在干活」 */
@@ -60,7 +60,7 @@ button.is-busy{opacity:.75;cursor:progress}
 button.is-busy::before{content:"";display:inline-block;width:9px;height:9px;margin-right:6px;vertical-align:-1px;
   border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:wz-spin .8s linear infinite}
 @keyframes wz-spin{to{transform:rotate(360deg)}}
-input{background:var(--surface);border:1px solid var(--rule);border-radius:var(--rs);padding:5px 10px;width:100%;min-width:0;height:34px}
+input{background:var(--surface);border:1px solid var(--rule);border-radius:var(--rs);padding:4px 10px;width:100%;min-width:0;height:34px}
 button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 input:focus-visible{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-w)}
 a{color:var(--accent);text-decoration:none}
@@ -72,11 +72,11 @@ a:hover{text-decoration:underline}
 .brand{font:500 17px/1 var(--serif);letter-spacing:-.005em;color:inherit;text-decoration:none}
 .brand b{color:var(--accent);font-weight:400;margin:0 1px}
 .wz-crumb{color:var(--ink-2);font-size:13px;padding-left:14px;border-left:1px solid var(--line)}
-.conn{display:flex;align-items:center;gap:7px;color:var(--ink-3);font-size:12px}
+.conn{display:flex;align-items:center;gap:8px;color:var(--ink-3);font-size:12px}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--bad);flex:none}
 .dot.on{background:var(--ok);box-shadow:0 0 0 3px var(--ok-w)}
 .wz-sp{flex:1}
-.wz-stat{font-size:12.5px;color:var(--ink-2)}
+.wz-stat{font-size:13px;color:var(--ink-2)}
 
 /* ---------- 正文 ---------- */
 .wz-main{max-width:820px;margin:0 auto;padding:48px 24px 90px}
@@ -101,26 +101,26 @@ a:hover{text-decoration:underline}
 .sx{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--sh);margin-top:12px}
 .sx.is-cur{border-color:var(--rule);box-shadow:0 4px 16px rgba(38,38,36,.07)}
 .sx>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:12px;padding:16px 20px;user-select:none}
+.sx>summary .tip{margin-left:-6px}   /* summary 自己有 12px 的间距 */
 .sx>summary::-webkit-details-marker{display:none}
 /* 折叠箭头用边框画：▸ 字符在 11px 下只剩一个点 */
-.sx>summary::after{content:"";width:7px;height:7px;margin:0 3px 3px 4px;border-right:1.5px solid var(--ink-3);
+.sx>summary::after{content:"";width:7px;height:7px;margin:0 4px 4px 4px;border-right:1.5px solid var(--ink-3);
   border-bottom:1.5px solid var(--ink-3);transform:rotate(-45deg);transition:transform .15s}
 .sx[open]>summary::after{transform:rotate(45deg)}
 .sx-num{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;flex:none;
   font-size:12px;font-weight:700;background:var(--sunk);color:var(--ink-2);border:1px solid var(--rule)}
 .sx.is-cur .sx-num{background:var(--accent-bg);border-color:var(--accent-bg);color:#fff}
 .sx.is-ok .sx-num{background:var(--ok-w);border-color:var(--ok-w);color:var(--ok)}
-.sx-title{font:500 18px/1.3 var(--serif)}
-.sx-sum{margin-left:auto;font-size:12.5px;color:var(--ink-3)}
+.sx-title{font:500 17px/1.3 var(--serif)}
+.sx-sum{margin-left:auto;font-size:13px;color:var(--ink-3)}
 .sx.is-cur .sx-sum{color:var(--accent);font-weight:600}
 .sx.is-ok .sx-sum{color:var(--ok)}
 .sx .sx-sum.is-bad{color:var(--bad)}
 .sx-body{padding:0 22px 20px 56px}
-.sx-desc{margin:-4px 0 10px;color:var(--ink-2);font-size:13px}
 
 /* 检查项：图标 | 名字 + 说明 | 按钮 */
 .ck{display:grid;grid-template-columns:18px minmax(0,1fr) auto;column-gap:12px;align-items:start;
-  padding:11px 0;border-top:1px solid var(--line)}
+  padding:12px 0;border-top:1px solid var(--line)}
 .ck-i{width:18px;height:18px;margin-top:1px;border-radius:50%;display:grid;place-items:center;
   font-size:11px;font-weight:700;line-height:1}
 .ck-i.s-ok{background:var(--ok-w);color:var(--ok)}
@@ -128,14 +128,14 @@ a:hover{text-decoration:underline}
 .ck-i.s-error{background:var(--bad-w);color:var(--bad)}
 .ck-i.s-running{border:2px solid var(--line);border-top-color:var(--run);animation:wz-spin .9s linear infinite}
 .ck-lb{font-weight:500;line-height:20px}
-.ck-opt{margin-left:8px;font-size:11px;font-weight:500;padding:1px 7px;border-radius:6px;
+.ck-opt{margin-left:8px;font-size:11px;font-weight:500;padding:1px 8px;border-radius:6px;
   background:var(--skip-w);color:var(--skip);vertical-align:1px}
-.ck-dt{color:var(--ink-3);font-size:12.5px;margin-top:1px;word-break:break-word}
+.ck-dt{color:var(--ink-3);font-size:12px;margin-top:1px;word-break:break-word}
 .ck>button{margin-top:-4px}
 .ck-more{grid-column:2/-1;min-width:0}
 
 /* 提示（每个按钮一条，key 跟按钮一样） */
-.wz-msg{font-size:12.5px;margin-top:6px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.wz-msg{font-size:12px;margin-top:6px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
 .wz-msg:empty{display:none}
 .wz-msg.is-bad{color:var(--bad)}
 .wz-msg.is-ok{color:var(--ok)}
@@ -144,23 +144,34 @@ a:hover{text-decoration:underline}
 /* 表单 */
 .wz-form{margin-top:10px;padding:14px 16px;background:var(--sunk);border:1px solid var(--line);border-radius:var(--r);
   display:grid;gap:12px}
-.wz-fi{display:flex;flex-direction:column;gap:5px;min-width:0}
-.wz-lb{font-size:12.5px;font-weight:600;color:var(--ink-2)}
+.wz-fi{display:flex;flex-direction:column;gap:4px;min-width:0}
+.wz-lb{font-size:13px;font-weight:600;color:var(--ink-2)}
 .wz-g2{display:grid;grid-template-columns:1fr 1fr;gap:12px 14px}
 .wz-g3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px 14px}
 .wz-acts{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.wz-hint{margin:0;color:var(--ink-3);font-size:12.5px;line-height:1.55}
+.wz-hint{margin:0;color:var(--ink-3);font-size:12px;line-height:1.55}
+/*
+ * 说明文字收成标签旁一个小问号：鼠标移上去、或者点一下（聚焦）就冒出气泡。页面上只留要动手、或者有后果的字。
+ * 气泡是 ::after 画的，不用原生 title —— 那个要停一秒多才出来，很多人以为没有。setup.html 一字不差
+ */
+.tip{position:relative;display:inline-grid;place-items:center;width:15px;height:15px;margin-left:6px;vertical-align:1px;
+  border:1px solid currentColor;border-radius:50%;color:var(--ink-3);font:600 10px/1 var(--sans);letter-spacing:0;cursor:help;outline:none}
+.tip:hover,.tip:focus{color:var(--ink)}
+.tip::after{content:attr(data-tip);position:absolute;left:-6px;top:calc(100% + 7px);z-index:50;width:max-content;max-width:20rem;
+  padding:8px 11px;border-radius:var(--rs);background:var(--ink);color:var(--bg);font:400 12px/1.6 var(--sans);white-space:normal;text-align:left;
+  box-shadow:0 6px 20px rgba(31,30,28,.18);opacity:0;visibility:hidden;pointer-events:none;transition:opacity .12s,visibility .12s}
+.tip:hover::after,.tip:focus::after{opacity:1;visibility:visible}
 .wz-inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
 .wz-inline input{flex:1 1 13rem;width:auto}
 .wz-inline input.is-short{flex:0 1 10rem}
-.wz-link{font-size:12.5px;white-space:nowrap}
+.wz-link{font-size:13px;white-space:nowrap}
 .api-list{display:grid;gap:10px}
 .api-list:empty{display:none}
 .api{display:grid;gap:10px;padding:12px 14px;background:var(--surface);border:1px solid var(--line);border-radius:var(--rs)}
 .api-h{display:flex;align-items:center;gap:6px}
 .api-h input{flex:1 1 auto;min-width:0;font-weight:600}
 .api-no{font-size:12px;font-weight:700;color:var(--ink-3);width:1.2em;text-align:center}
-.api-kind{font-size:11.5px;padding:1px 8px;border-radius:6px;background:var(--sunk);color:var(--ink-2);white-space:nowrap}
+.api-kind{font-size:12px;padding:1px 8px;border-radius:6px;background:var(--sunk);color:var(--ink-2);white-space:nowrap}
 .api-tok{display:flex;gap:6px}
 .api-tok input{flex:1;min-width:0}
 
@@ -170,10 +181,10 @@ a:hover{text-decoration:underline}
   image-rendering:pixelated}
 .qr-box img.is-expired{opacity:.25}
 .qr-t{font:500 17px/1.35 var(--serif);margin-bottom:6px}
-.qr-left{margin-top:10px;font-size:12.5px;color:var(--run)}
+.qr-left{margin-top:10px;font-size:13px;color:var(--run)}
 
 /* 进度日志 */
-.sx-log{margin-top:12px;background:var(--sunk);border:1px solid var(--line);border-radius:var(--rs);padding:8px 11px;
+.sx-log{margin-top:12px;background:var(--sunk);border:1px solid var(--line);border-radius:var(--rs);padding:8px 12px;
   font:12px/1.65 var(--mono);color:var(--ink-2);max-height:190px;overflow:auto;white-space:pre-wrap;word-break:break-all}
 .sx-log:empty{display:none}
 .sx-log .is-ok{color:var(--ok)}
@@ -181,28 +192,28 @@ a:hover{text-decoration:underline}
 
 /* 工作区 */
 .ws-h{margin:20px 0 8px;font-size:12px;font-weight:600;color:var(--ink-3);letter-spacing:.04em;display:flex;gap:10px;align-items:baseline;white-space:nowrap}
-.ws-h small{font:11.5px var(--mono);font-weight:400;letter-spacing:0;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.ws-rec{display:flex;align-items:center;gap:14px;padding:11px 14px;border:1px solid var(--line);border-radius:var(--r);background:var(--sunk)}
+.ws-h small{font:12px var(--mono);font-weight:400;letter-spacing:0;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ws-rec{display:flex;align-items:center;gap:14px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r);background:var(--sunk)}
 .ws-rec+.wz-msg+.ws-rec,.ws-rec+.ws-rec{margin-top:8px}
 .ws-rec>div{flex:1;min-width:0}
-.ws-done{color:var(--ok);font-size:12.5px;font-weight:600;white-space:nowrap}
-.ws-card{border:1px solid var(--line);border-radius:var(--r);padding:11px 14px;margin-top:8px}
+.ws-done{color:var(--ok);font-size:13px;font-weight:600;white-space:nowrap}
+.ws-card{border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;margin-top:8px}
 .ws-card.is-use{border-color:var(--accent)}
 .ws-head{display:flex;align-items:center;gap:8px}
 .ws-name{font-weight:600;flex:none}
 .ws-badge{font-size:11px;font-weight:600;padding:1px 8px;border-radius:6px;background:var(--accent-w);color:var(--accent);flex:none}
-.ws-path{font:11.5px var(--mono);color:var(--ink-3);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ws-head button{padding:3px 9px;font-size:12.5px}
+.ws-path{font:12px var(--mono);color:var(--ink-3);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-head button{padding:4px 8px;font-size:13px}
 .ws-repos{margin-top:8px}
-.ws-repos>summary{cursor:pointer;font-size:12.5px;color:var(--ink-2);width:fit-content}
+.ws-repos>summary{cursor:pointer;font-size:13px;color:var(--ink-2);width:fit-content}
 .ws-repos>summary:hover{color:var(--accent)}
 .ws-list{margin-top:6px;max-height:300px;overflow:auto}
 .ws-repo{display:grid;grid-template-columns:minmax(0,1fr) auto 9.5rem auto;gap:2px 12px;align-items:center;
   padding:4px 0;border-top:1px dashed var(--line);font-size:13px}
 .ws-repo>b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ws-date{font:11.5px var(--mono);color:var(--ink-3);text-align:right}
+.ws-date{font:12px var(--mono);color:var(--ink-3);text-align:right}
 .ws-err{grid-column:1/-1;color:var(--bad);font-size:12px;word-break:break-word}
-.ws-repo button{padding:1px 7px;font-size:12px}
+.ws-repo button{padding:1px 8px;font-size:12px}
 .ws-pill{font-size:11px;font-weight:600;padding:1px 8px;border-radius:6px}
 .ws-pill.s-ok{background:var(--ok-w);color:var(--ok)}
 .ws-pill.s-stale{background:var(--run-w);color:var(--run)}
@@ -331,7 +342,13 @@ function ask(msg, yes = '确定') {
 }
 function btn(label, cls, key) { const b = el('button', cls, label); b.type = 'button'; if (key) b.dataset.key = key; return b; }
 function inp(ph, type) { const i = el('input'); i.placeholder = ph || ''; if (type) i.type = type; i.spellcheck = false; i.autocomplete = 'off'; return i; }
-function field(label, input) { const f = el('label', 'wz-fi'); f.append(el('span', 'wz-lb', label), input); return f; }
+/** 说明收成一个小问号（跟 page.html 的 tip 一样）：悬停 / 点一下冒气泡，不让外面的 label / summary 接走这一下 */
+function tip(text) {
+  const t = el('span', 'tip', '?'); t.dataset.tip = text; t.tabIndex = 0; t.setAttribute('role', 'note'); t.setAttribute('aria-label', text);
+  t.onclick = (e) => { e.preventDefault(); e.stopPropagation(); t.focus(); };
+  return t;
+}
+function field(label, input, tipText) { const l = el('span', 'wz-lb', label); if (tipText) l.append(tip(tipText)); const f = el('label', 'wz-fi'); f.append(l, input); return f; }
 function link(href, text) { const a = el('a', 'wz-link', text); a.href = href; a.target = '_blank'; a.rel = 'noopener'; a.hidden = !href; return a; }
 function row(cls, ...kids) { const n = el('div', cls); n.append(...kids); return n; }
 
@@ -396,10 +413,10 @@ function render() {
 function buildCard(id) {
   const d = el('details', 'sx');
   const sum = el('summary');
-  sum.append(el('span', 'sx-num'), el('span', 'sx-title'), el('span', 'sx-sum'));
+  sum.append(el('span', 'sx-num'), el('span', 'sx-title'), ...(DESC[id] ? [tip(DESC[id])] : []), el('span', 'sx-sum'));
   sum.onclick = () => userOpen.set(id, !d.open);
   const body = el('div', 'sx-body');
-  body.append(el('p', 'sx-desc', DESC[id] || ''), el('div', 'sx-checks'));
+  body.append(el('div', 'sx-checks'));
   const more = id === 'workspace' ? wsPanel() : id === 'plugin' ? pluginPanel() : null;
   if (more) body.append(more);
   const lg = el('div', 'sx-log');
@@ -496,17 +513,15 @@ function modelForm() {
     tok.oninput = () => { if (tok.value) a.token = tok.value; else delete a.token; ph(); };
     clr.onclick = () => { a.token = ''; tok.value = ''; ph(); };
     ph();
-    box.append(field('令牌', row('api-tok', tok, clr)));
+    box.append(field('令牌', row('api-tok', tok, clr), sub && '桌面版要填令牌（它的 claude 配置是单独的）：终端里跑 claude setup-token，用订阅账号登录，把给出的令牌贴进来。命令行版不填就用本机 Claude Code 登录的账号'));
     // 模板只选档位，这里说每一档在这个来源上叫什么（交给 claude 的 ANTHROPIC_DEFAULT_*_MODEL）
     const models = a.models || (a.models = {});
     box.append(row('wz-g3', ...[['opus', '强'], ['sonnet', '中'], ['haiku', '快 · 判定也用']].map(([k, cn]) => {
       const m = inp('不填 = 原名'); m.value = models[k] || ''; m.setAttribute('aria-label', a.name + ' 的 ' + k + ' 档模型名');
       m.oninput = () => { models[k] = m.value.trim(); };
-      return field(k + ' · ' + cn, m);
+      return field(k + ' · ' + cn, m, k === 'opus' && (sub ? '订阅直接认 opus / sonnet / haiku，一般不用填'
+        : '每一档在这个网关上叫什么。只认一个名字的网关（比如 claude-auto）三格都填它；官方 API 不用填'));
     })));
-    box.append(el('p', 'wz-hint', sub ? '订阅直接认 opus / sonnet / haiku，一般不用填。'
-      : '每一档在这个网关上叫什么。只认一个名字的网关（比如 claude-auto）三格都填它；官方 API 不用填。'));
-    if (sub) box.append(el('p', 'wz-hint', '桌面版要填令牌（它的 claude 配置是单独的）：终端里跑 claude setup-token，用订阅账号登录，把给出的令牌贴进来。命令行版不填就用本机 Claude Code 登录的账号。'));
 
     const test = btn('测一下', null, 'api-test-' + i);
     test.onclick = () => act(test, 'model', '/api/setup/apis/test', a, (d) => {
@@ -532,8 +547,7 @@ function modelForm() {
     await Promise.all([load(), refresh()]);
   });
 
-  f.append(el('p', 'wz-hint', '按顺序用：第一个出问题（额度用完、限流、令牌失效）自动换下一个接着跑。某个模板要固定用其中一个，到 设置 → 模板 里选。'),
-    list, row('wz-acts', addGw, addSub), row('wz-acts', save, link(preset.gateway.consoleUrl, '去控制台查可用模型、申请令牌 ↗')), msgBox('apis'));
+  f.append(list, row('wz-acts', addGw, addSub, tip('按顺序用：第一个出问题（额度用完、限流、令牌失效）自动换下一个接着跑。某个模板要固定用其中一个，到 设置 → 模板 里选')), row('wz-acts', save, link(preset.gateway.consoleUrl, '去控制台查可用模型、申请令牌 ↗')), msgBox('apis'));
   load();
   return f;
 }
@@ -562,8 +576,8 @@ function larkAppForm() {
     if (!id.value.trim() || !sec.value.trim()) return setMsg('lark-app', '两个都要填', 'bad');
     act(save, 'lark', '/api/setup/lark/app', { appId: id.value.trim(), appSecret: sec.value.trim() }, async () => { sec.value = ''; await done(); });
   };
-  form.append(el('p', 'wz-hint', (team ? '或者用别的应用：' : '') + '找管理员要飞书应用的 App ID 和 App Secret，填在这里。换了应用要重新扫码登录。'),
-    row('wz-g2', field('App ID', id), field('App Secret', sec)), row('wz-acts', save, cancel));
+  if (team) form.append(el('p', 'wz-hint', '或者用别的应用：'));
+  form.append(row('wz-g2', field('App ID', id, '找管理员要飞书应用的 App ID 和 App Secret，填在这里。换了应用要重新扫码登录'), field('App Secret', sec)), row('wz-acts', save, cancel));
   f.append(togRow, form, msgBox('lark-app'));
   f.upd = (c) => { ok = c.state === 'ok'; sync(); };
   return f;
@@ -623,8 +637,8 @@ function gitTokenForm(host) {
       tok.value = ''; setMsg(key, '✓ 已保存', 'ok'); await reload('workspace');
     });
   };
-  const hint = el('p', 'wz-hint', '点「去申请令牌」，名字随便写，权限勾上 read_repository，生成后复制粘到这里。');
-  f.append(row('wz-inline', tok, b, link(href, '去申请令牌 ↗')), msgBox(key), hint);
+  const hint = tip('点「去申请令牌」，名字随便写，权限勾上 read_repository，生成后复制粘到这里');
+  f.append(row('wz-inline', tok, b, link(href, '去申请令牌 ↗'), hint), msgBox(key));
   f.upd = (c) => {
     tok.placeholder = c.state === 'ok' ? '已保存，要换就粘新的' : '粘贴 GitLab 令牌';
     hint.hidden = c.state === 'ok';
@@ -751,7 +765,8 @@ function otherWays() {
         if (!r.started) { setMsg(key, then?.(r) || '✓ 好了', 'ok'); await reload('workspace'); }
       });
     };
-    d.append(el('span', 'wz-lb', title), el('p', 'wz-hint', hint), row('wz-inline', ...inputs, b), msgBox(key));
+    const lb = el('span', 'wz-lb', title); lb.append(tip(hint));
+    d.append(lb, row('wz-inline', ...inputs, b), msgBox(key));
     return b;
   };
   const cu = inp('仓库地址（git@… 或 https://…）'), cn = inp('名字（可不填）');
@@ -783,7 +798,9 @@ function pluginPanel() {
   const b = btn('重新检测', null, 'mcp-refresh');
   b.onclick = () => act(b, 'plugin', '/api/setup/mcp/refresh', {});
   const p = el('div');
-  p.append(row('wz-acts', b, el('span', 'wz-hint pl-hint', '点「授权」会打开浏览器：登录并同意就好，完成后自动打勾。状态不对再点「重新检测」。')),
+  const ph = tip('点「授权」会打开浏览器：登录并同意就好，完成后自动打勾。状态不对再点「重新检测」');
+  ph.classList.add('pl-hint');   // 没有要授权的工具时藏起来（见 paintCard）
+  p.append(row('wz-acts', b, ph),
     msgBox('mcp-refresh'));
   return p;
 }

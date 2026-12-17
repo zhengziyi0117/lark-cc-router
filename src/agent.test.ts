@@ -63,7 +63,7 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
       default: return reply({});
     }
   }));
-  const codex = { sandbox: 'read-only' as const, model: 'router-model', effort: 'high', tier: 'priority', images: ['/a b.png'] };
+  const codex = { sandbox: 'read-only' as const, approval: 'never' as const, model: 'router-model', effort: 'high', tier: 'priority', images: ['/a b.png'] };
   const o = { project: dir, systemPrompt: '模板要求\n"引用"', prompt: '查一下', claudeArgs: [], codex };
   const events: AgentEvent[] = [];
   const partial = Promise.withResolvers<void>();
@@ -89,7 +89,7 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
   assert.deepEqual([usage.ctx, usage.out], [6000, 150], '上下文取最后一次调模型的，输出只算这一轮');
   assert.deepEqual(events[3], { kind: 'result', id: 'cmd', text: '/project', isError: false });
   assert.equal(await steer('太迟了', []), false);
-  const resume = { ...codex, sandbox: 'workspace-write' as const, resume: result.sessionId.slice(6) };
+  const resume = { ...codex, sandbox: 'workspace-write' as const, approval: 'on-request' as const, resume: result.sessionId.slice(6) };
   assert.equal((await runAgent({ ...o, prompt: 'crash', codex: resume })).ok, false);
   const next = Promise.withResolvers<Steer>();
   const resumed = runAgent({ ...o, codex: resume, onSteerReady: next.resolve });
@@ -131,7 +131,7 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
   assert.deepEqual([last.model, last.effort, last.serviceTier], ['m', 'medium', 'default'], '恢复线程时速度档也重新跟随配置，不沿用上次的');
   configEffort = 'ultra';
   const changed = Promise.withResolvers<Steer>();
-  const overridden = runAgent({ ...o, codex: { ...codex, sandbox: 'workspace-write', model: 'second', effort: undefined }, onSteerReady: changed.resolve });
+  const overridden = runAgent({ ...o, codex: { ...codex, sandbox: 'workspace-write', approval: 'on-request', model: 'second', effort: undefined }, onSteerReady: changed.resolve });
   await (await changed.promise)('另选模型', []);
   assert.ok((await overridden).ok);
   assert.deepEqual(params('thread/start').at(-1), { ...options, ...autoReview, sandbox: 'workspace-write', model: 'second' });

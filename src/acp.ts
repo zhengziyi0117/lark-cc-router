@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { extname } from 'node:path';
 import { createInterface } from 'node:readline';
 import { expandProject } from './config.ts';
@@ -14,38 +15,40 @@ import type { AgentEvent, RunOptions, RunResult } from './agent.ts';
  *   - 接回会话：没报 loadSession、或者 load 失败 → 报「session not found」，pipeline 带完整话题从零重跑
  *   - 跑到一半补消息：协议里没有，跟 Claude Code 一样掐掉上一问再问
  *   - 模型：有模型类的配置项就设，没有就用它自己的默认
- * 我们不提供 fs / terminal：harness 用它自己的工具。权限请求没人点，按模板档位自动答（见 allow）。
+ * 我们不提供 fs / terminal：harness 用它自己的工具。权限就是它自己的会话模式（模板里选），它来问的没人点，按 allow 答。
  */
 export interface AcpOptions {
   /** 启动命令，空格分隔，比如 `agy acp`。参数里不能带空格 */
   command: string;
   model?: string;
-  /** 不填 = 只读：只批读文件 / 搜索 / 查网页；auto = 再批编辑，并切到它的 auto 模式（有的话）；all = 全批 */
-  permission?: 'auto' | 'all';
+  /** 它的会话模式（检测报的模式 id），就是它的权限设置。不填用 SAFE 里认得的那个 */
+  mode?: string;
+  /** 推理强度（它报的 thought_level 选项值）。不填跟它的默认 */
+  effort?: string;
   /** 接哪个会话（不带 acp: 前缀） */
   resume?: string;
   images?: string[];
 }
 
 const READ_KINDS = ['read', 'search', 'fetch', 'think'];
-const EDIT_KINDS = ['edit', 'move'];
+/**
+ * 模板没选模式时用哪个。**不能跟它的默认走**：cxb 默认的 smart_approval 实测不问就建文件。
+ * 认得的「改东西先问」的模式：default（agy、Claude 的 ACP 适配）、plan（cxb：方案批准前什么都不改）
+ */
+const SAFE = ['default', 'plan'];
+export const safeMode = (modes: string[]) => SAFE.find((m) => modes.includes(m));
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 
-export const allow = (level: AcpOptions['permission'], kind: string | undefined): boolean =>
-  level === 'all' || READ_KINDS.includes(kind ?? '') || (level === 'auto' && EDIT_KINDS.includes(kind ?? ''));
+/** 它来问的（模式没放行的）飞书里没人点：读文件 / 搜索 / 查网页放行，其余拒绝 */
+export const allow = (kind: string | undefined): boolean => READ_KINDS.includes(kind ?? '');
 
 /** 工具结果里的文字：content 是 [{type:'content', content:{type:'text', text}} | {type:'diff', path, …}] */
 const toolText = (content: any): string => (Array.isArray(content) ? content : [])
   .map((c) => c?.content?.text ?? (c?.type === 'diff' ? `改了 ${c.path}` : '')).filter(Boolean).join('\n');
 
-export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult> {
-  const emit = (e: AgentEvent) => o.onEvent?.(e);
-  const done = (r: RunResult): RunResult => { emit({ kind: 'done', ok: r.ok, text: r.text, sessionId: r.sessionId }); return r; };
-  const [cmd, ...args] = opts.command.trim().split(/\s+/);
-  if (!cmd) return done({ ok: false, text: '', error: 'ACP 模板没填启动命令' });
-  if (o.signal?.aborted) return done({ ok: false, text: '' });
-
-  const cwd = expandProject(o.project);
+/** 起进程、按行收发 JSON-RPC。它调我们没提供的方法（fs / terminal 之类）一律回「不支持」；没给 permission 就一律取消 */
+function connect(command: string, cwd: string, on: { update?: (u: any) => void; permission?: (p: any) => unknown } = {}) {
+  const [cmd, ...args] = command.trim().split(/\s+/);
   const child = spawn(cmd, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   let stderr = '';
   let exited: Error | undefined;
@@ -62,6 +65,30 @@ export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult
     pending.set(++id, { res, rej });
     send({ jsonrpc: '2.0', id, method, params });
   });
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    let m: any;
+    try { m = JSON.parse(line); } catch { return; }
+    if (m.method === 'session/update') return on.update?.(m.params?.update);
+    if (m.method && m.id != null) {
+      return send(m.method === 'session/request_permission'
+        ? { jsonrpc: '2.0', id: m.id, result: on.permission?.(m.params) ?? { outcome: { outcome: 'cancelled' } } }
+        : { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found: ' + m.method } });
+    }
+    const p = m.id != null && pending.get(m.id);
+    if (!p) return;
+    pending.delete(m.id);
+    if (m.error) p.rej(new Error(m.error.message + (m.error.data ? '：' + JSON.stringify(m.error.data).slice(0, 200) : '')));
+    else p.res(m.result);
+  });
+  return { call, send, kill: () => child.kill() };
+}
+
+export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult> {
+  const emit = (e: AgentEvent) => o.onEvent?.(e);
+  const done = (r: RunResult): RunResult => { emit({ kind: 'done', ok: r.ok, text: r.text, sessionId: r.sessionId }); return r; };
+  if (!opts.command.trim()) return done({ ok: false, text: '', error: '这个模板没选 ACP harness（或者选的那个已经删了），去设置 → ACP 登记' });
+  if (o.signal?.aborted) return done({ ok: false, text: '' });
+  const cwd = expandProject(o.project);
 
   // 这一轮的状态
   let sessionId = '';
@@ -71,6 +98,7 @@ export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult
   const ended = new Set<string>();
   const rejected: string[] = [];
   let ctx = 0;
+  let gotUsage: (() => void) | undefined;
   const flushThought = () => { if (thought.trim()) emit({ kind: 'thinking', text: thought.trim() }); thought = ''; };
   const nextSeg = () => { clearTimeout(flush); flush = undefined; if (msg) emit({ kind: 'text', text: msg, itemId: 'm' + seg }); seg++; msg = ''; };
   const update = (u: any) => {
@@ -92,36 +120,24 @@ export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult
     } else if (k === 'usage_update' && typeof u.used === 'number') {
       ctx = u.used;
       emit({ kind: 'usage', msgId: 'acp', ctx, out: 0 });
+      gotUsage?.();
     }
   };
   const permission = (p: any) => {
-    const ok = allow(opts.permission, p.toolCall?.kind);
+    const ok = allow(p.toolCall?.kind);
     if (!ok) rejected.push(p.toolCall?.title || p.toolCall?.kind || '?');
     const pick = p.options?.find((x: any) => x.kind === (ok ? 'allow_once' : 'reject_once'))
       ?? p.options?.find((x: any) => x.kind?.startsWith(ok ? 'allow' : 'reject'));
     return { outcome: pick ? { outcome: 'selected', optionId: pick.optionId } : { outcome: 'cancelled' } };
   };
-  createInterface({ input: child.stdout }).on('line', (line) => {
-    let m: any;
-    try { m = JSON.parse(line); } catch { return; }
-    if (m.method === 'session/update') return update(m.params?.update);
-    if (m.method && m.id != null) {
-      return send(m.method === 'session/request_permission' ? { jsonrpc: '2.0', id: m.id, result: permission(m.params) }
-        : { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found: ' + m.method } });
-    }
-    const p = m.id != null && pending.get(m.id);
-    if (!p) return;
-    pending.delete(m.id);
-    if (m.error) p.rej(new Error(m.error.message + (m.error.data ? '：' + JSON.stringify(m.error.data).slice(0, 200) : '')));
-    else p.res(m.result);
-  });
+  const { call, send, kill } = connect(opts.command, cwd, { update, permission });
 
   let prompting = false;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
   const abort = () => {
-    if (!prompting) return void child.kill();
+    if (!prompting) return void kill();
     send({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
-    killTimer ??= setTimeout(() => child.kill(), 5_000);
+    killTimer ??= setTimeout(kill, 5_000);
   };
   o.signal?.addEventListener('abort', abort, { once: true });
   try {
@@ -139,20 +155,33 @@ export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult
       s = await call('session/new', { cwd, mcpServers: [] });
       sessionId = s.sessionId;
     }
-    // 只读就钉在 default（它自己配成了 auto 也不跟），可改切 auto；没有这些模式就算了，权限请求照样按档位答
-    const mode = opts.permission === 'auto' ? 'auto' : opts.permission ? '' : 'default';
-    if (mode && s?.modes?.currentModeId !== mode && s?.modes?.availableModes?.some((m: any) => m.id === mode)) {
-      await call('session/set_mode', { sessionId, modeId: mode });
+    // 会话模式 = 它的权限：模板选的，没选用认得的安全模式。模式可能走 modes，也可能只是一个 mode 类的配置项
+    const modeOpt = (s?.configOptions ?? []).find((c: any) => c.category === 'mode');
+    const modes: string[] = s?.modes?.availableModes?.map((m: any) => m.id) ?? modeOpt?.options?.map((x: any) => x.value) ?? [];
+    const current = s?.modes?.currentModeId ?? modeOpt?.currentValue;
+    if (opts.mode && !modes.includes(opts.mode)) throw new Error(`它没有「${opts.mode}」这个模式了（现在有：${modes.join('、') || '没报'}），去模板里重新选`);
+    const mode = opts.mode || safeMode(modes);
+    if (mode && mode !== current) {
+      if (s?.modes) await call('session/set_mode', { sessionId, modeId: mode });
+      else await call('session/set_config_option', { sessionId, configId: modeOpt.id, value: mode });
     }
-    let model: string | undefined = (s?.configOptions ?? []).find((c: any) => c.category === 'model')?.currentValue;
+    const cfgOpt = (cat: string) => (s?.configOptions ?? []).find((c: any) => c.category === cat);
+    let model: string | undefined = cfgOpt('model')?.currentValue;
     if (opts.model) {
-      const opt = (s?.configOptions ?? []).find((c: any) => c.category === 'model');
-      if (opt) await call('session/set_config_option', { sessionId, configId: opt.id, value: opts.model });
+      const opt = cfgOpt('model');
+      // 换模型后别的选项（思考强度）可能跟着变，回包里有就用新的
+      if (opt) s.configOptions = (await call('session/set_config_option', { sessionId, configId: opt.id, value: opts.model }))?.configOptions ?? s.configOptions;
       else if (s?.models) await call('session/set_model', { sessionId, modelId: opts.model });
       else throw new Error('它没报可选的模型，模板里的模型设不上（留空就用它自己的默认）');
       model = opts.model;
     }
+    if (opts.effort) {
+      const opt = cfgOpt('thought_level');
+      if (!opt) throw new Error('它没报推理强度，模板里的设不上（留空就用它自己的默认）');
+      await call('session/set_config_option', { sessionId, configId: opt.id, value: opts.effort });
+    }
     emit({ kind: 'init', sessionId: 'acp:' + sessionId, cwd, model });
+    if (!mode) emit({ kind: 'thinking', text: `模板没选模式，它也没有认得的安全模式，用的是它自己的默认（${current ?? '未知'}）：它不来问就直接做的操作管不到` });
 
     const text = !opts.resume && o.systemPrompt.trim() ? `${o.systemPrompt.trim()}\n\n---\n\n${o.prompt}` : o.prompt;
     const images = caps.promptCapabilities?.image ? (opts.images ?? []).flatMap((p) => {
@@ -163,15 +192,19 @@ export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult
     if (o.signal?.aborted) abort();
     const r = await call('session/prompt', { sessionId, prompt: [{ type: 'text', text }, ...images] });
     prompting = false;
+    // 有的回复完才报上下文用量（cxb 晚 40ms 左右），关进程前等一小会儿，到了就走
+    if (r?.stopReason !== 'cancelled') await new Promise<void>((res) => { gotUsage = res; setTimeout(res, 300); });
     flushThought();
     clearTimeout(flush);
     if (msg) emit({ kind: 'text', text: msg, itemId: 'm' + seg });
     const out = r?.usage?.outputTokens;
     if (typeof out === 'number') emit({ kind: 'usage', out, total: true });
     const answer = msg.trim();
-    const why = r?.stopReason === 'cancelled' || o.signal?.aborted ? undefined
+    const denied = rejected.length ? `：拒了它来问的 ${rejected.length} 次操作（${rejected.slice(0, 3).join('；')}）` : '';
+    const why = o.signal?.aborted ? undefined
       : r?.stopReason === 'refusal' ? '它拒绝回答'
-      : !answer ? '没有输出' + (rejected.length ? `：按权限档位拒了 ${rejected.length} 次操作（${rejected.slice(0, 3).join('；')}）` : '')
+      : r?.stopReason === 'cancelled' ? '它自己中止了这一轮' + denied // cxb 的 plan 模式：退出 plan 的请求被拒就这样收尾
+      : !answer ? '没有输出' + denied
       : undefined;
     const ok = !!answer && r?.stopReason !== 'cancelled' && r?.stopReason !== 'refusal' && !o.signal?.aborted;
     return done({ ok, text: msg, sessionId: 'acp:' + sessionId, error: ok ? undefined : why });
@@ -180,6 +213,62 @@ export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult
   } finally {
     clearTimeout(flush); clearTimeout(killTimer);
     o.signal?.removeEventListener('abort', abort);
-    child.kill();
+    kill();
+  }
+}
+
+/** 设置 → ACP 里「检测」看到的：它是谁、登没登录、有哪些模型和模式（模板里的下拉就用这些） */
+export interface AcpProbe {
+  agent?: string;
+  version?: string;
+  loadSession: boolean;
+  image: boolean;
+  models: { value: string; name: string; group?: string }[];
+  model?: string;
+  modes: { id: string; name?: string; description?: string }[];
+  mode?: string;
+  efforts: { value: string; name: string }[];
+  effort?: string;
+  /** 模板不选模式时用哪个（认得的安全模式）；没有 = 只能用它自己的默认 */
+  safe?: string;
+  /** 新建会话失败的原因（多半是没登录），和它支持的登录方式 */
+  error?: string;
+  login?: string[];
+}
+
+/** 起一次、开一个空会话看它报了什么，然后关掉。支持删会话的顺手删掉，不在它的历史里留空会话 */
+export async function probeAcp(command: string): Promise<AcpProbe> {
+  const out: AcpProbe = { loadSession: false, image: false, models: [], modes: [], efforts: [] };
+  if (!command.trim()) return { ...out, error: '没填启动命令' };
+  const cwd = tmpdir();
+  const rpc = connect(command, cwd);
+  const timer = setTimeout(rpc.kill, 30_000);
+  try {
+    const init = await rpc.call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+    const caps = init?.agentCapabilities ?? {};
+    Object.assign(out, { agent: init?.agentInfo?.title || init?.agentInfo?.name, version: init?.agentInfo?.version,
+      loadSession: !!caps.loadSession, image: !!caps.promptCapabilities?.image });
+    let s: any;
+    try { s = await rpc.call('session/new', { cwd, mcpServers: [] }); }
+    catch (e: any) { return { ...out, error: e.message, login: (init?.authMethods ?? []).map((m: any) => m.name) }; }
+    const opt = (cat: string) => (s?.configOptions ?? []).find((c: any) => c.category === cat);
+    // 选项可能分组：[{ group, name, options: [...] }]
+    const flat = (list: any[] = [], group?: string): AcpProbe['models'] =>
+      list.flatMap((o) => o.options ? flat(o.options, o.name ?? o.group) : [{ value: o.value, name: o.name ?? o.value, ...(group && { group }) }]);
+    if (opt('model')) { out.models = flat(opt('model').options); out.model = opt('model').currentValue; }
+    else if (s?.models) { out.models = s.models.availableModels.map((m: any) => ({ value: m.modelId, name: m.name ?? m.modelId })); out.model = s.models.currentModelId; }
+    out.modes = s?.modes?.availableModes?.map((m: any) => ({ id: m.id, name: m.name, description: m.description }))
+      ?? flat(opt('mode')?.options).map((m) => ({ id: m.value, name: m.name }));
+    out.mode = s?.modes?.currentModeId ?? opt('mode')?.currentValue;
+    out.safe = safeMode(out.modes.map((m) => m.id));
+    out.efforts = flat(opt('thought_level')?.options);
+    out.effort = opt('thought_level')?.currentValue;
+    if (caps.sessionCapabilities?.delete) await rpc.call('session/delete', { sessionId: s.sessionId }).catch(() => {});
+    return out;
+  } catch (e: any) {
+    return { ...out, error: e.message };
+  } finally {
+    clearTimeout(timer);
+    rpc.kill();
   }
 }

@@ -47,11 +47,11 @@ npm start
 
 打开 **http://127.0.0.1:8787**，在左边点一个会话，在它顶部打开「自动回」。**没打开就不会响应**。`config.json` 里没有必填项，但模板没配 `project` 的会话会直接跳过。
 
-**用 Codex 回答**。路由器连接已经运行的 Codex App Server，用你本机 Codex 的登录和默认模型（「设置 → Codex」里只看不改，那边开关 MCP / 插件）。左侧选模板后点「执行器 → Codex」，可以为这个模板单独选择模型和强度。权限默认只读。选「可改」即 Codex 的 **Approve for me**，可以改工作区文件，需要审批的 MCP 调用和 Shell 命令由 Codex 自动审核。选「全放开」则关闭命令沙箱。同一话题里的追问会追加到正在运行的轮次，答复继续更新在原卡片上。
+**用 Codex 回答**。路由器连接已经运行的 Codex App Server，用你本机 Codex 的登录和默认模型（「设置 → Codex」里只看不改，那边开关 MCP / 插件）。左侧选模板后点「执行器 → Codex」，可以为这个模板单独选择模型和强度。权限就是 Codex 自己的沙箱（默认 `read-only`）和审批策略：审批选 `on-request` / `untrusted` 即 **Approve for me**，需要审批的 MCP 调用和 Shell 命令由 Codex 自动审核；沙箱选 `danger-full-access` 则不进沙箱。同一话题里的追问会追加到正在运行的轮次，答复继续更新在原卡片上。
 
 默认通过 `codex app-server proxy` 连接本机守护进程。连接其他已有实例时，设置 `LCR_CODEX_ENDPOINT`，例如 `ws://127.0.0.1:4500` 或 `unix:///path/to/app-server.sock`。可用 `LCR_CODEX` 指定代理使用的 Codex 可执行文件。
 
-**接别的 harness（ACP）**。模板里选「执行器 → ACP」，填启动命令（比如 Antigravity 的 `agy acp`），走 [Agent Client Protocol](https://agentclientprotocol.com)：用它自己的登录、模型和 MCP。追问能接回原会话（它支持的话）。权限请求没人点，按模板档位自动答：只读只批读文件 / 搜索，可改再批改文件，全放开全批。
+**接别的 harness（ACP）**。先在「设置 → ACP」登记 harness（比如 `cxb acp`、`agy acp`），点「检测」看版本、登没登录、有哪些模型和模式；再在模板里选「执行器 → ACP」和用哪个，模型、模式从下拉里挑。走 [Agent Client Protocol](https://agentclientprotocol.com)：用它自己的登录、模型和 MCP。追问能接回原会话（它支持的话）。权限直接选它自己的模式（不选就用改东西先问的那个）；它来问的飞书里没人点，读文件 / 搜索放行，其余拒绝。
 
 **确认它在工作**：在开了自动回的群里 @自己 问一句真问题（要用 `SELF=1 npm start` 启动，否则你自己发的消息会被忽略），大约 2 分钟后，卡片会出现在那条消息的话题里。不想在群里刷屏的话，用 web UI 的「试跑」：卡片以你的身份发给你自己（不进群），飞书这条路不通会当场报出来；不写去重记录。
 
@@ -168,7 +168,7 @@ printf '%s' '<App Secret>' | lark-cli profile add --name 起个名字 --app-id c
     "排障": {
       "project": "~/code/my-service",            // 在哪个仓库里跑 claude
       "model": "opus",                            // 档位 opus / sonnet / haiku（各来源上叫什么看 apis 的 models），或完整模型名；不填 = claude 默认
-      "permissionMode": "plan",                   // plan = 只读；auto = 自动（默认）；bypassPermissions = 全放开
+      "permissionMode": "plan",                   // claude --permission-mode 原值：plan / manual / dontAsk / acceptEdits / auto（默认）/ bypassPermissions
       "prompt": "只回答本项目相关的问题。",        // 系统提示词。留空 = 不加任何系统提示词
       "judge": "你在帮我筛飞书里 @我 的消息…",     // 填了就先判定要不要回；不填 = 每条都回
       "api": "公司网关",                           // 可选：固定用某一个来源（不换）；不填 = 按 apis 的顺序

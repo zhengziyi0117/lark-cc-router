@@ -287,6 +287,8 @@ function modeView(cfg: Config, mode: ModeName) {
 export function editorConfig(cfg: Config) {
   return {
     templates: cfg.templates,
+    /** ACP harness：名字 → 启动命令。在设置的「ACP」页改 */
+    acp: cfg.acp ?? {},
     usesClaude: routingTemplates(cfg).some((t) => !t.agent || t.agent === 'claude'),
     /** API 来源（令牌只说有没有）。在设置的「API」页改 */
     apis: cfg.apis.map(publicApi),
@@ -621,18 +623,23 @@ function explain(body: any, res: ServerResponse, cfg: Config): void {
     ...cfg,
     ...(a ? { apis: a.apis } : {}),
     ...(d && !d.error ? { decisionApi: d.decisionApi } : {}),
+    // 页面上还没存的 harness 表也算（刚登记 / 改名的）
+    ...(body?.acp && typeof body.acp === 'object' ? { acp: sanitizeConfig({ acp: body.acp }, cfg).acp } : {}),
   };
   json(res, 200, { lines: explainTemplate(merged, body?.template) });
 }
 
 export interface Line { k: string; v: string; bad?: boolean; code?: boolean }
-const PERM_CN: Record<string, string> = { plan: '只读', auto: '可改', bypassPermissions: '全放开', 'read-only': '只读', 'workspace-write': '可改', 'danger-full-access': '全放开' };
-const TIER_CN: Record<string, string> = { default: '标准', priority: 'Fast' };
-const ACP_PERM: Record<string, string> = {
-  read: '只读：只批读文件、搜索、查网页，执行命令和改文件的请求一律拒绝（它不来问就直接做的，管不到）',
-  auto: '可改：切到它的 auto 模式（有的话），再批改文件；执行命令和删除的请求拒绝',
-  all: '全放开：它来问什么都批',
+/** 各执行器原生权限取值的说明（页面上的下拉也是这几句） */
+const PERM_CN: Record<string, string> = {
+  plan: '只读规划：看代码、出方案，不改文件', manual: '要权限的操作都得人批，飞书里没人点 = 拒绝；只能做 settings 里预先放行的',
+  dontAsk: '不问：settings 里没预先放行的一律拒绝', acceptEdits: '改文件直接批；跑命令等别的要权限的操作拒绝（没人点）',
+  auto: '分类器审核每个操作，常规的直接做，危险的拦下', bypassPermissions: '不做任何确认，什么都能执行 —— 只给自己用的模板',
+  'read-only': '命令只能读文件', 'workspace-write': '能改项目目录里的文件；联网、改目录外的要审批', 'danger-full-access': '不进沙箱，什么命令都能跑 —— 只给自己用的模板',
+  untrusted: '除了它认为安全的只读命令，都要申请，由 Codex 自动审核', 'on-request': '模型觉得需要时申请（比如越过沙箱），由 Codex 自动审核（飞书里没人点）',
+  never: '从不申请：沙箱拦下的直接失败，结果告诉模型',
 };
+const TIER_CN: Record<string, string> = { default: '标准', priority: 'Fast' };
 const hhmm = (t: number) => new Date(t).toTimeString().slice(0, 5);
 
 /**
@@ -641,7 +648,7 @@ const hhmm = (t: number) => new Date(t).toTimeString().slice(0, 5);
  */
 export function explainTemplate(cfg: Config, draft: unknown): Line[] {
   const t = sanitizeConfig({ templates: { x: draft } }, cfg).templates.x;
-  const sc = { chats: {}, templates: { x: t }, defaultTemplate: 'x', apis: cfg.apis };
+  const sc = { chats: {}, templates: { x: t }, defaultTemplate: 'x', apis: cfg.apis, acp: cfg.acp };
   const r = resolveChat(sc, '');
   const order = inOrder(r.apis);
   const out: Line[] = [];
@@ -650,19 +657,19 @@ export function explainTemplate(cfg: Config, draft: unknown): Line[] {
   const path = r.project && expandProject(r.project);
   add('项目', !path ? '没选：用这个模板的会话不会跑' : existsSync(path) ? path : `${path}（不存在）`, !path || !existsSync(path));
   if (r.agent === 'acp') {
-    add('执行器', r.acpCommand ? `ACP：${r.acpCommand}，用它自己的登录和 MCP，不走「API 来源」` : 'ACP：没填启动命令，跑不了', !r.acpCommand);
-    add('权限', ACP_PERM[r.acpPermission ?? 'read']);
-    add('模型', r.model || '跟随它自己的默认');
+    add('执行器', r.acpCommand ? `ACP：${r.acpAgent}（${r.acpCommand}），用它自己的登录和 MCP，不走「API 来源」`
+      : r.acpAgent ? `ACP：「${r.acpAgent}」已经不在 ACP 列表里，跑不了` : 'ACP：没选 harness，跑不了', !r.acpCommand);
+    add('权限', (r.acpMode ? `它的 ${r.acpMode} 模式` : '没选：用它认得的安全模式（default / plan）') + '。它来问的：读文件、搜索、查网页放行，其余拒绝（飞书里没人点）');
+    add('模型', (r.model || '跟随它自己的默认') + (r.acpEffort ? ` · 推理强度 ${r.acpEffort}` : ''));
   } else if (r.agent === 'codex') {
     add('执行器', 'Codex：用本机 Codex 自己的登录、模型和 MCP，不走「API 来源」');
-    add('权限', `${PERM_CN[r.codexSandbox]}（${r.codexSandbox} 沙箱）`);
-    if (r.codexSandbox === 'workspace-write') add('审批', '启用 Approve for me，需要审批的 MCP 调用和 Shell 命令由 Codex 自动审核，通过后执行');
-    if (r.codexSandbox === 'read-only') add('MCP', '需要审批的调用会被拒绝。选「可改」可交给 Codex 自动审核', true);
+    add('沙箱', `${r.codexSandbox}：${PERM_CN[r.codexSandbox]}`, r.codexSandbox === 'danger-full-access');
+    add('审批', `${r.codexApproval}：${PERM_CN[r.codexApproval]}`);
     add('模型', (r.model || '跟随 Codex 设置') + (r.codexEffort ? ` · 推理强度 ${r.codexEffort}` : '')
       + ` · 速度 ${r.codexTier ? TIER_CN[r.codexTier] ?? r.codexTier : '跟随 Codex 设置'}`);
   } else {
     add('执行器', 'Claude Code');
-    add('权限', `${PERM_CN[r.permissionMode] ?? r.permissionMode}（--permission-mode ${r.permissionMode}）`);
+    add('权限', `${r.permissionMode}：${PERM_CN[r.permissionMode] ?? ''}`, r.permissionMode === 'bypassPermissions');
     const tired = order.filter((a) => restingUntil(a.name)).map((a) => `「${a.name}」刚出过问题，歇到 ${hhmm(restingUntil(a.name)!)}，排到最后`);
     add('API', !order.length ? `没配来源，跟 claude 自己的配置走：${defaultBaseUrl()}`
       : (t.api ? `固定用「${t.api}」，出问题也不换` : `${order.map((a) => `「${a.name}」`).join(' → ')}，出问题自动换下一个`)

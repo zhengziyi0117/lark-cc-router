@@ -132,7 +132,7 @@ test('没写模板就是「通用」', () => {
   const cfg = loadUser(tmp({ oc_a: '' }));
   assert.deepEqual(Object.keys(cfg.templates), ['通用']);
   assert.deepEqual(resolveChat(cfg, 'oc_a'), {
-    template: '通用', agent: 'claude', codexSandbox: 'read-only', project: '~/proj', model: '', permissionMode: 'auto', prompt: '',
+    template: '通用', agent: 'claude', codexSandbox: 'read-only', codexApproval: 'never', project: '~/proj', model: '', permissionMode: 'auto', prompt: '',
     judge: '', apis: [], claudeSettings: {}, claudeArgs: [], self: false,
   });
 });
@@ -326,18 +326,32 @@ test('Codex 模板能从 Web 保存并重新加载，未知沙箱值落回只读
   assert.equal(next.templates.全放开.codexSandbox, 'danger-full-access', '三档权限的「全放开」：显式选了才有');
 });
 
-test('ACP 模板：启动命令、权限档位、模型能存能读，坏值丢掉，别的执行器不留 ACP 字段', () => {
+test('ACP：harness 登记在顶层，模板按名字选用；坏值丢掉，选了不存在的不留', () => {
   const path = tmp({ oc_a: '' });
-  const next = sanitizeConfig({ templates: {
-    通用: { agent: 'acp', acpCommand: ' agy acp ', acpPermission: 'auto', model: 'gemini-4-neon' },
-    坏的: { agent: 'acp', acpCommand: 'a\nb', acpPermission: 'yolo' },
-    不是acp: { acpCommand: 'agy acp', acpPermission: 'all' },
+  const next = sanitizeConfig({ acp: { ' cxb ': ' cxb acp ', 坏的: 'a\nb', '': 'x' }, templates: {
+    通用: { agent: 'acp', acpAgent: 'cxb', acpMode: ' smart_approval ', model: 'kr-claude-sonnet-5.5' },
+    坏的: { agent: 'acp', acpAgent: '没登记', acpMode: 'a b' },
+    不是acp: { acpAgent: 'cxb', acpMode: 'plan' },
   } }, loadConfig(path));
+  assert.deepEqual(next.acp, { cxb: 'cxb acp' });
   saveConfig(next, path);
   const r = resolveChat(loadUser(path), 'oc_a');
-  assert.deepEqual([r.agent, r.acpCommand, r.acpPermission, r.model], ['acp', 'agy acp', 'auto', 'gemini-4-neon']);
-  assert.deepEqual(next.templates.坏的, { agent: 'acp' }, '没命令跑的时候报「没填启动命令」，权限落回只读');
+  assert.deepEqual([r.agent, r.acpAgent, r.acpCommand, r.acpMode, r.model], ['acp', 'cxb', 'cxb acp', 'smart_approval', 'kr-claude-sonnet-5.5']);
+  assert.deepEqual(next.templates.坏的, { agent: 'acp' }, '跑的时候报「没选 harness」，模式落回安全的');
   assert.deepEqual(next.templates.不是acp, {});
+  const keep = sanitizeConfig({ templates: next.templates }, loadConfig(path));
+  assert.deepEqual(keep.acp, { cxb: 'cxb acp' }, '没传 acp = 不动');
+});
+
+test('ACP：0.2.20 写在模板上的启动命令迁成 harness，同一条命令只登记一次', () => {
+  const path = tmp({ oc_a: '' }, { templates: { 通用: { agent: 'acp', acpCommand: 'cxb acp' }, 二: { agent: 'acp', acpCommand: 'cxb acp' },
+    三: { agent: 'acp', acpCommand: '/opt/bin/agy acp', acpPermission: 'all' } }, defaultTemplate: '通用' });
+  const cfg = loadConfig(path);
+  assert.deepEqual(cfg.acp, { cxb: 'cxb acp', agy: '/opt/bin/agy acp' });
+  assert.deepEqual([cfg.templates.通用.acpAgent, cfg.templates.二.acpAgent, cfg.templates.三.acpAgent], ['cxb', 'cxb', 'agy']);
+  assert.ok(!('acpCommand' in cfg.templates.通用));
+  assert.ok(!('acpPermission' in cfg.templates.三), '三档去掉，落回安全模式');
+  assert.equal(resolveChat(scopeOf(cfg, 'user'), 'oc_a').acpCommand, 'cxb acp');
 });
 
 test('只绑定 Codex 的白名单用不到 Claude，打开所有群时才需要默认模板的执行器', () => {

@@ -5,6 +5,7 @@ import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { apiEnv, expandProject, HOME_DIR, JUDGE_MODEL, loadConfig, migrate, publicApi, rawConfig, resolveChat, routingTemplates, sanitizeApis, sanitizeDecisionApi, saveConfig, type Api, type Config, type Template } from '../config.ts';
 import { bin, killTree, WIN } from '../bins.ts';
 import { codexConnection, codexSettings, updateCodexSettings } from '../codex.ts';
+import { probeAcp } from '../acp.ts';
 import { broadcast } from '../bus.ts';
 import { callJudge, decisionTarget, DECISION_CN, DEFAULT_JUDGE_PROMPT, judgeInput, judgeTargets, pingDecisionApi, pingGateway } from '../judge.ts';
 import { apiHealth } from '../pipeline.ts';
@@ -886,6 +887,11 @@ export const routes: Record<string, Handler> = {
   'GET /api/setup/codex': codexSettings,
   'POST /api/setup/codex': updateCodexSettings,
   'GET /api/setup/codex/settings': codexSettings,
+  // 只检测已经存进配置的 harness（按名字找命令），不接受页面直接传命令
+  'POST /api/setup/acp/probe': async (body: any, { cfg }: { cfg: Config }) => {
+    const name = String(body?.name ?? '');
+    return cfg.acp?.[name] ? probeAcp(cfg.acp[name]) : { loadSession: false, image: false, models: [], modes: [], efforts: [], error: `没登记「${name}」` };
+  },
   'POST /api/setup/codex/settings': updateCodexSettings,
   'GET /api/setup/cc/available': ccAvailable,
   'POST /api/setup/cc/plugin': ccPlugin,

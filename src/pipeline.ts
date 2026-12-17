@@ -123,13 +123,13 @@ export async function runOnApis(cfg: Scope, chatId: string, o: Omit<RunOptions, 
   if (o.resume && sessionAgent(o.resume) !== template.agent) throw new Error('接着问需要选择原会话的执行器');
   if (template.agent === 'acp') {
     return run({ ...o, claudeArgs: [], acp: {
-      command: template.acpCommand ?? '', model: template.model, permission: template.acpPermission, resume: o.resume?.slice('acp:'.length), images,
+      command: template.acpCommand ?? '', model: template.model, mode: template.acpMode, effort: template.acpEffort, resume: o.resume?.slice('acp:'.length), images,
     } });
   }
   if (template.agent === 'codex') {
     return run({ ...o, claudeArgs: [], codex: {
       model: template.model, ...(template.codexEffort && { effort: template.codexEffort }), ...(template.codexTier && { tier: template.codexTier }),
-      sandbox: template.codexSandbox, resume: o.resume?.slice('codex:'.length), images,
+      sandbox: template.codexSandbox, approval: template.codexApproval, resume: o.resume?.slice('codex:'.length), images,
     } });
   }
   const dirs = [...new Set(images.map((p) => dirname(p)))];

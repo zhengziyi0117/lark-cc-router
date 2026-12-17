@@ -27,15 +27,17 @@ user / bot        =  入口：开没开、默认模板、会话 → 模板、所
 | 字段 | 不填时 | 说明 |
 |---|---|---|
 | `project` | 这个模板的会话**不处理**（记一条「模板没配项目」） | 执行器的工作目录。`~/` 展开成家目录，相对路径按配置目录算 |
-| `agent` | `claude` | 选择 `claude`、`codex` 或 `acp`（接别的 harness，见下面 `acpCommand`）。两个飞书入口和试跑都按模板选取 |
+| `agent` | `claude` | 选择 `claude`、`codex` 或 `acp`（接别的 harness，见下面 `acpAgent`）。两个飞书入口和试跑都按模板选取 |
 | `model` | 执行器自己的默认 | Claude：档位 `opus` / `sonnet` / `haiku`（各来源上叫什么见下面 API 来源的 `models`），或完整模型名（原样发给每个来源）。Codex：App Server 的 `model` 参数。ACP：它报的模型配置项里的值，设不上就报错 |
-| `codexSandbox` | `read-only` | Codex 的 Shell 沙箱。`workspace-write`（可改）使用原生 Approve for me（`on-request` + `auto_review`），需要审批的 MCP 调用和 Shell 命令经 Codex 审核通过后执行。`read-only` 和 `danger-full-access` 使用 `never`。首问和续问都按模板设置 |
+| `codexSandbox` | `read-only` | Codex 的命令沙箱，原样用它的三个值：`read-only` 只能读、`workspace-write` 能改项目目录（联网、目录外要审批）、`danger-full-access` 不进沙箱。首问和续问都按模板设置 |
+| `codexApproval` | 跟着沙箱 | Codex 的审批策略（`approvalPolicy`）：`never` 从不申请，沙箱拦下的直接失败；`on-request` 模型觉得需要时申请；`untrusted` 除了安全的只读命令都申请。申请的都交给 Codex 自动审核（`auto_review`，即 Approve for me），飞书里没人点。不填：`workspace-write` 用 `on-request`，别的用 `never`（以前就是这么定死的） |
 | `codexEffort` | 跟随 Codex | 模板的推理强度，可选档位来自 App Server 的 `model/list`，随所选模型变化 |
-| `acpCommand` | ACP 模板跑不了 | ACP 执行器的启动命令，空格分隔、参数不能带空格，比如 `agy acp`。每次作业在项目目录里起一个进程，跑完就关，会话由它自己存盘，追问用 `session/load` 接回。不提供文件 / 终端给它，它用自己的工具 |
-| `acpPermission` | 只读 | 它来问权限时怎么答（没人点）：不填 = 只批读文件 / 搜索 / 查网页；`auto` = 再批改文件，并切到它的 `auto` 模式（有的话）；`all` = 全批。它不来问就直接做的管不到，看它自己的权限设置 |
-| `permissionMode` | `auto` | `plan` = 只读；`auto`；`bypassPermissions` = 全放开。这是安全边界，不是建议 |
+| `acpAgent` | ACP 模板跑不了 | 用哪个 ACP harness：顶层 `acp` 表里的名字（设置 → ACP 里登记）。每次作业在项目目录里起一个进程，跑完就关，会话由它自己存盘，追问用 `session/load` 接回。不提供文件 / 终端给它，它用自己的工具。0.2.20 写在模板上的 `acpCommand` 加载时自动登记成 harness |
+| `acpMode` | 认得的安全模式 | ACP 的权限就是它自己的会话模式：填它报的模式 id（设置里从检测到的列表里选，带它自己的说明），比如 cxb 的 `plan` / `smart_approval` / `full_access`。不填**不跟它的默认**（cxb 默认的 `smart_approval` 实测不问就建文件），用认得的「改东西先问」的模式 `default` / `plan`；都没有才用它的默认，并在卡片过程里提示管不到。它来问的（模式没放行的）飞书里没人点：读文件 / 搜索 / 查网页放行，其余拒绝。0.2.20 的三档 `acpPermission` 加载时去掉 |
+| `acpEffort` | 跟它的默认 | ACP 推理强度：它报的 `thought_level` 配置项的值（cxb 的 Reasoning、agy 的 Thinking Level），没报这项的 harness 设了会报错 |
+| `permissionMode` | `auto` | `claude --permission-mode` 的原值：`plan`（只读规划）、`manual`（都要人批）、`dontAsk`（没预先放行的拒绝）、`acceptEdits`（自动批改文件）、`auto`（分类器审核）、`bypassPermissions`（全放开）。飞书里没人点，要人批的一律当拒绝。这是安全边界，不是建议 |
 
-**权限三档**：页面上两个执行器同一套说法 —— 只读（`plan` / `read-only`）、可改（`auto` / `workspace-write`）、全放开（`bypassPermissions` / `danger-full-access`）。字段还是各存各的，模板换执行器时按档位带过去、删掉另一边的字段：以前 Claude 那边选了全放开，换成 Codex 就悄悄落回只读，`config.json` 里还留着一个不生效的 `bypassPermissions`。「入口」页（@我 / @机器人 两列一张表）底下列出每个入口够得着的、不是只读的模板，以及谁能触发它（所有群 / 所有私聊 / 单独开了的群）。
+**权限**：三个执行器各列各的原生设置（Claude 的权限模式、Codex 的沙箱 + 审批、ACP 的会话模式），页面上直接选，说明写在下拉下面。模板换执行器时按大概的风险带过去（只读规划 / `read-only` / 安全模式 ↔ `auto` / `workspace-write` ↔ `bypassPermissions` / `danger-full-access`，认不出的按只读），并删掉另一边的字段，免得 `config.json` 里留个不生效的 `bypassPermissions`。「入口」页（@我 / @机器人 两列一张表）底下列出每个入口够得着的、能改东西的模板，以及谁能触发它（所有群 / 所有私聊 / 单独开了的群）。
 | `prompt` | 沿用执行器自己的指令 | Claude 使用 `--append-system-prompt`，Codex 使用 App Server 的 `developerInstructions`，ACP 协议没有这项，放在新会话第一条消息最前面 |
 | `judge` | 不判定，每条都交给 CC | 见 [judge.md](judge.md) |
 | `api` | 按 `apis` 的顺序用，出问题换下一个 | 固定用某一个来源（名字），固定了就不换 |
@@ -83,6 +85,18 @@ Codex App Server 使用本机 Codex CLI 的登录、模型来源和 MCP 配置�
 
 模板的 `api` 固定用某一个时，只用它、不换。一个来源都没配就跟 `~/.claude/settings.json` 走（那边没配网关就是订阅登录）。老的顶层 `gateway` 和模板各自的 `gateway` 加载时迁成这张表（见下面「老格式迁移」）。
 
+## ACP harness
+
+顶层 `acp`：名字 → 启动命令，设置 → ACP 里登记，模板用 `acpAgent` 按名字选。
+
+```json
+"acp": { "cxb": "cxb acp", "agy": "agy acp" }
+```
+
+- 命令空格分隔、参数里不能带空格，在服务的 PATH 里找（桌面版找不到就写完整路径）。
+- 「检测」（`POST /api/setup/acp/probe`，只认已存的名字）起一次、开一个空会话，报版本、登没登录、模型和模式，模板里的模型 / 模式下拉用它；支持删会话的（cxb）顺手删掉这个空会话。
+- 改名时用它的模板跟着改；删掉的话，用它的模板跑的时候报「没选 harness」。
+
 ## Claude Code settings
 
 模板的「高级」里能配一段 **Claude Code settings**（跟 `settings.json` 一个格式的 JSON）。这次用的 API 来源的地址 / 令牌盖在它的 `env` 上（`claudeSettingsFor()`）。都没有就不传，完全跟 `~/.claude/settings.json` 走。
@@ -127,7 +141,7 @@ Codex App Server 使用本机 Codex CLI 的登录、模型来源和 MCP 配置�
 | `prompt` | 让它干什么 |
 | `chatId` | 属于哪个会话、卡片发到哪（群和私聊都是 `oc_…`）。不填 = 发给我自己 |
 | `mode` | 谁来发。不填 = 我本人（记 `history.db`）；`bot` = 机器人（得在那个群里，记 `bot.db`）。群里在那张卡片的话题里 @我 / @机器人 追问，能接上这次的 session |
-| `template` | 用哪个模板跑，**必选**（巡检跟回消息要的执行器 / 权限 / 提示词往往不一样）。新建时预填这个会话现在用的。后来被删了就报错不跑，不悄悄换成别的。在它跑出来的卡片上追问（飞书话题里、网页上接着问）也用它（记在 `meta` 的 `tpl:<session>`）。Codex 定时任务沿用模板权限，「可改」会自动审核需要审批的 MCP 调用，「只读」会拒绝这类调用 |
+| `template` | 用哪个模板跑，**必选**（巡检跟回消息要的执行器 / 权限 / 提示词往往不一样）。新建时预填这个会话现在用的。后来被删了就报错不跑，不悄悄换成别的。在它跑出来的卡片上追问（飞书话题里、网页上接着问）也用它（记在 `meta` 的 `tpl:<session>`）。Codex 定时任务沿用模板权限：审批不是 `never` 时，需要审批的 MCP 调用交给 Codex 自动审核，`never` 会拒绝这类调用 |
 
 - 每 10 秒看一眼，跨进新的一分钟才对 cron；机器睡着 / 服务关着错过的不补。
 - 同一个任务上一次还没跑完，这次跳过。

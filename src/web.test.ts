@@ -50,10 +50,11 @@ test('实际生效：档位在每个来源上叫什么、高级参数跟正式�
   assert.equal(v(explainTemplate(cfg, {}), '项目')[0].bad, true, '没选项目');
   const codex = explainTemplate(cfg, { agent: 'codex', project: tmpdir() });
   assert.match(v(codex, '执行器')[0].v, /不走「API 来源」/);
-  assert.equal(v(codex, 'MCP')[0].bad, true);
+  assert.match(v(codex, '沙箱')[0].v, /^read-only：/);
+  assert.match(v(codex, '审批')[0].v, /^never：/);
   const writable = explainTemplate(cfg, { agent: 'codex', project: tmpdir(), codexSandbox: 'workspace-write' });
-  assert.match(v(writable, '审批')[0].v, /Approve for me/);
-  assert.equal(v(writable, 'MCP').length, 0);
+  assert.match(v(writable, '审批')[0].v, /^on-request：.*自动审核/, '没单独选：跟以前一样 workspace-write 配自动审核');
+  assert.match(v(explainTemplate(cfg, { agent: 'codex', project: tmpdir(), codexApproval: 'untrusted' }), '审批')[0].v, /^untrusted：/);
 });
 
 test('设置里存 API 来源：改名按 from 认（令牌找回来、模板跟着改），坏的整份不收；没传就不动', () => {

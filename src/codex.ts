@@ -5,7 +5,7 @@ import { Duplex } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import { bin } from './bins.ts';
-import { expandProject, type Agent, type CodexSandbox } from './config.ts';
+import { expandProject, type Agent, type CodexApproval, type CodexSandbox } from './config.ts';
 import type { AgentEvent, RunOptions, RunResult } from './agent.ts';
 
 export interface CodexOptions {
@@ -14,6 +14,8 @@ export interface CodexOptions {
   /** service tier：priority = Fast，default = 标准；不填跟随 Codex 配置 */
   tier?: string;
   sandbox: CodexSandbox;
+  /** 审批策略；要审批的交给 Codex 自动审核（飞书里没人点）。不填：workspace-write 用 on-request，别的 never */
+  approval?: CodexApproval;
   resume?: string;
   images: string[];
 }
@@ -318,9 +320,8 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
       }
       o.signal?.throwIfAborted();
     }
-    const approval = opts.sandbox === 'workspace-write'
-      ? { approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' }
-      : { approvalPolicy: 'never' };
+    const policy = opts.approval ?? (opts.sandbox === 'workspace-write' ? 'on-request' : 'never');
+    const approval = policy === 'never' ? { approvalPolicy: 'never' } : { approvalPolicy: policy, approvalsReviewer: 'auto_review' };
     const options = { cwd, ...approval, sandbox: opts.sandbox,
       ...(model && { model }), ...(o.systemPrompt.trim() && { developerInstructions: o.systemPrompt }) };
     const res = thread ? await client.call('thread/resume', { ...options, threadId: thread, excludeTurns: true })

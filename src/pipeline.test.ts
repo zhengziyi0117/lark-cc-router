@@ -330,7 +330,7 @@ test('同一张卡片切执行器就新开，Codex 追问续原线程，Claude �
   f.deps.threadIdOf = async () => 'topic';
   const ask = (id: string) => investigate(cfg, new Pool(1), db, msg({ message_id: id, chat_id: 'oc_switch', thread_id: 'topic', content: '看 ![图](img_a)' }), f.deps);
   await ask('om_first');
-  assert.deepEqual(f.calls[0].codex, { model: 'local-model', sandbox: 'read-only', images: ['/tmp/lark-cc-router/om_first/img_a.jpg'], resume: undefined });
+  assert.deepEqual(f.calls[0].codex, { model: 'local-model', sandbox: 'read-only', approval: 'never', images: ['/tmp/lark-cc-router/om_first/img_a.jpg'], resume: undefined });
   assert.deepEqual(f.calls[0].claudeArgs, []);
   assert.equal(db.sessionFor('topic'), 'codex:new');
   await ask('om_resume');

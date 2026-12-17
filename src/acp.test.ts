@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAgent, type AgentEvent } from './agent.ts';
-import { allow } from './acp.ts';
+import { allow, probeAcp } from './acp.ts';
 
 /**
  * 假的 ACP agent：会话存在内存里只认 s1；每次 prompt 先要一次「执行命令」的权限，再把它看到的东西当答案吐回来，
@@ -15,7 +15,8 @@ const rl = require('node:readline').createInterface({ input: process.stdin });
 const fs = require('node:fs');
 const out = (m) => process.stdout.write(JSON.stringify(m) + '\n');
 const upd = (u) => out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: u } });
-const seen = []; let perm; let pid; let mode = 'default'; let model = 'm-default';
+const MODES = (process.env.FAKE_MODES || 'default,auto').split(','); // 第一个是它的默认模式
+const seen = []; let perm; let pid; let mode = MODES[0]; let model = 'm-default'; let effort = 'mid';
 const waiting = new Map();
 rl.on('line', (l) => {
   const m = JSON.parse(l);
@@ -23,17 +24,20 @@ rl.on('line', (l) => {
   fs.writeFileSync(process.env.ACP_LOG + '.tmp', JSON.stringify(seen)); fs.renameSync(process.env.ACP_LOG + '.tmp', process.env.ACP_LOG); // 被 kill 时别留半个文件
   if (!m.method) { const w = waiting.get(m.id); waiting.delete(m.id); return w(m.result); }
   const ok = (result) => out({ jsonrpc: '2.0', id: m.id, result });
-  if (m.method === 'initialize') return ok({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } });
-  const sess = { modes: { currentModeId: mode, availableModes: [{ id: 'default' }, { id: 'auto' }] },
-    configOptions: [{ id: 'model', category: 'model', currentValue: model }] };
-  if (m.method === 'session/new') return ok({ sessionId: 's1', ...sess });
+  if (m.method === 'initialize') return ok({ protocolVersion: 1, agentInfo: { name: 'fake', title: '假的', version: '1.0' }, authMethods: [{ id: 'b', name: '浏览器登录' }],
+    agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { delete: {} } } });
+  if (m.method === 'session/delete') return ok({});
+  const sess = { modes: { currentModeId: mode, availableModes: MODES.map((id) => ({ id })) },
+    configOptions: [{ id: 'model', category: 'model', currentValue: model, options: [{ group: 'g1', name: '组一', options: [{ value: 'm-default', name: '默认的' }, { value: 'm2', name: 'm2' }] }] },
+      { id: 'reasoning', category: 'thought_level', currentValue: effort, options: [{ value: 'low', name: 'Low' }, { value: 'mid', name: 'mid' }] }] };
+  if (m.method === 'session/new') return process.env.FAKE_NOLOGIN ? out({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'Authentication required' } }) : ok({ sessionId: 's1', ...sess });
   if (m.method === 'session/load') {
     if (m.params.sessionId !== 's1') return out({ jsonrpc: '2.0', id: m.id, error: { code: -32002, message: 'no such session' } });
     upd({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '历史回放' } });
     return ok(sess);
   }
   if (m.method === 'session/set_mode') { mode = m.params.modeId; return ok({}); }
-  if (m.method === 'session/set_config_option') { model = m.params.value; return ok({}); }
+  if (m.method === 'session/set_config_option') { if (m.params.configId === 'reasoning') effort = m.params.value; else model = m.params.value; return ok({}); }
   if (m.method === 'session/cancel') { return pid && out({ jsonrpc: '2.0', id: pid, result: { stopReason: 'cancelled' } }); }
   if (m.method === 'session/prompt') {
     const text = m.params.prompt[0].text;
@@ -50,7 +54,7 @@ rl.on('line', (l) => {
       perm = r.outcome.optionId;
       upd({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: perm === 'yes' ? 'completed' : 'failed', content: [{ type: 'content', content: { type: 'text', text: 'a.txt' } }] });
       upd({ sessionUpdate: 'usage_update', used: 1234, size: 100000 });
-      const answer = JSON.stringify({ perm, mode, model, sys: text.startsWith('系统'), images: m.params.prompt.length - 1 });
+      const answer = JSON.stringify({ perm, mode, model, effort, sys: text.startsWith('系统'), images: m.params.prompt.length - 1 });
       upd({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer.slice(0, 10) } });
       upd({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer.slice(10) } });
       ok({ stopReason: 'end_turn', usage: { outputTokens: 42 } });
@@ -76,12 +80,12 @@ function setup() {
   return { dir, run, calls };
 }
 
-test('ACP：新会话带系统提示词、按只读档拒掉执行命令、事件对上卡片', { timeout: 10_000 }, async () => {
+test('ACP：新会话带系统提示词、拒掉它来问的执行命令、事件对上卡片', { timeout: 10_000 }, async () => {
   const { dir, run, calls } = setup();
   const r = await run('问题', { images: [join(dir, 'pic.png')] });
   assert.equal(r.ok, true);
   assert.equal(r.sessionId, 'acp:s1');
-  assert.deepEqual(JSON.parse(r.text), { perm: 'no', mode: 'default', model: 'm-default', sys: true, images: 1 });
+  assert.deepEqual(JSON.parse(r.text), { perm: 'no', mode: 'default', model: 'm-default', effort: 'mid', sys: true, images: 1 });
   const kinds = r.events.map((e) => e.kind);
   assert.equal(kinds[0], 'init');
   assert.deepEqual(r.events.find((e) => e.kind === 'thinking'), { kind: 'thinking', text: '想一想' }, '思考攒成一段再发');
@@ -94,16 +98,32 @@ test('ACP：新会话带系统提示词、按只读档拒掉执行命令、事�
   assert.ok(calls().includes('reply'), '它调我们没提供的 fs 方法，回了「不支持」，没卡住');
 });
 
-test('ACP：可改档切 auto 模式，全放开档批执行命令；模型走配置项', { timeout: 10_000 }, async () => {
+test('ACP：模型、推理强度走配置项；它来问的只批读文件 / 搜索 / 查网页', { timeout: 10_000 }, async () => {
   const { run } = setup();
-  assert.deepEqual(JSON.parse((await run('问题', { permission: 'auto', model: 'm2' })).text),
-    { perm: 'no', mode: 'auto', model: 'm2', sys: true, images: 0 });
-  assert.equal(JSON.parse((await run('问题', { permission: 'all' })).text).perm, 'yes');
-  assert.equal(allow(undefined, 'read'), true);
-  assert.equal(allow(undefined, 'edit'), false);
-  assert.equal(allow('auto', 'edit'), true);
-  assert.equal(allow('auto', 'delete'), false);
-  assert.equal(allow('all', 'delete'), true);
+  const set = JSON.parse((await run('问题', { model: 'm2', effort: 'low' })).text);
+  assert.deepEqual([set.model, set.effort], ['m2', 'low'], '模型和推理强度都走配置项');
+  assert.equal(allow('read'), true);
+  assert.equal(allow('search'), true);
+  assert.equal(allow('edit'), false);
+  assert.equal(allow('execute'), false);
+  assert.equal(allow(undefined), false);
+});
+
+test('ACP：权限 = 它的会话模式，模板选哪个切哪个；没选用认得的安全模式，不跟它的默认；没有了就报错', { timeout: 10_000 }, async (t) => {
+  const { run } = setup();
+  t.after(() => { delete process.env.FAKE_MODES; });
+  process.env.FAKE_MODES = 'smart_approval,approval,plan,full_access'; // cxb：默认 smart_approval 自己放行改文件
+  const mode = async (acp: Record<string, unknown>) => JSON.parse((await run('问题', acp)).text).mode;
+  assert.equal(await mode({}), 'plan', '没选不能停在 smart_approval');
+  assert.equal(await mode({ mode: 'smart_approval' }), 'smart_approval');
+  assert.equal(await mode({ mode: 'full_access' }), 'full_access');
+  const gone = await run('问题', { mode: 'yolo' });
+  assert.equal(gone.ok, false);
+  assert.match(gone.error!, /它没有「yolo」这个模式了（现在有：smart_approval、approval、plan、full_access）/);
+  process.env.FAKE_MODES = 'weird';
+  const r = await run('问题');
+  assert.equal(JSON.parse(r.text).mode, 'weird');
+  assert.ok(r.events.some((e) => e.kind === 'thinking' && /没有认得的安全模式，用的是它自己的默认（weird）/.test(e.text)));
 });
 
 test('ACP：接回会话不重复带系统提示词、不转发历史回放；会话没了报 session not found', { timeout: 10_000 }, async () => {
@@ -133,4 +153,21 @@ test('ACP：取消发 session/cancel；一个字没说算失败并说明；命�
   const bad = await runAgent({ project: '/tmp', prompt: 'x', systemPrompt: '', claudeArgs: [], acp: { command: 'lcr-no-such-acp-cmd acp' } });
   assert.equal(bad.ok, false);
   assert.match(bad.error!, /lcr-no-such-acp-cmd/);
+});
+
+test('ACP 检测：报版本、模型（分组摊平）、模式、能不能接回；检测用的空会话删掉；没登录说登录方式', { timeout: 10_000 }, async (t) => {
+  const { dir, calls } = setup();
+  const cmd = `${process.execPath} ${join(dir, 'fake.cjs')}`;
+  const p = await probeAcp(cmd);
+  assert.deepEqual(p, { loadSession: true, image: true, agent: '假的', version: '1.0',
+    models: [{ value: 'm-default', name: '默认的', group: '组一' }, { value: 'm2', name: 'm2', group: '组一' }], model: 'm-default',
+    modes: [{ id: 'default', name: undefined, description: undefined }, { id: 'auto', name: undefined, description: undefined }], mode: 'default',
+    safe: 'default', efforts: [{ value: 'low', name: 'Low' }, { value: 'mid', name: 'mid' }], effort: 'mid' });
+  assert.ok(calls().includes('session/delete'));
+  process.env.FAKE_NOLOGIN = '1';
+  t.after(() => { delete process.env.FAKE_NOLOGIN; });
+  const no = await probeAcp(cmd);
+  assert.match(no.error!, /Authentication required/);
+  assert.deepEqual(no.login, ['浏览器登录']);
+  assert.match((await probeAcp('')).error!, /没填启动命令/);
 });
