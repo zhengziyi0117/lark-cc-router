@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { claudeDir } from './bins.ts';
 import { resolve } from 'node:path';
-import { botAs, botChats, botIdentity, chatActivity, larkApps, listChats, lookupChat, mainApp, botConnections, type Chat } from './lark.ts';
+import { botAs, botChats, botIdentity, botInChat, chatActivity, larkApps, listChats, lookupChat, mainApp, botConnections, type Chat } from './lark.ts';
 import { subscribe, broadcast } from './bus.ts';
 import { json, withHistory, card, see, run, rerun, stop, judge, resend, stats, history } from './web-jobs.ts';
 export { cardForJob, see } from './web-jobs.ts';
@@ -105,7 +105,7 @@ async function handle(req: any, res: ServerResponse, cfg: Config, db: Dbs, pool:
   if (path === '/api/explain' && post) return void explain(await readBody(req), res, cfg);
   if (path === '/api/cron' && post) return void cron(await readBody(req), res);
   if (path === '/api/proxy/test' && post) return void proxyTest(res, cfg);
-  if (path === '/api/schedule' && post) return void setSchedule(await readBody(req), res, cfg, pool);
+  if (path === '/api/schedule' && post) return setSchedule(await readBody(req), res, cfg, pool);
   if (path === '/api/schedule/run' && post) return void runNow(await readBody(req), res, cfg, pool, db);
 
   json(res, 404, { error: 'not found' });
@@ -174,7 +174,7 @@ async function resolveChats(body: any, res: ServerResponse, cfg: Config, db: Dbs
     const hasBot = bots.has(id) || id in cfg.bot.chats || cfg.bot.apps?.[id] || schedules.some((s) => s.mode === 'bot');
     if (!hasBot && !u && !(id in cfg.user.chats) && !schedules.length) return;
     // 老记录没存 appId，沿用当时的主应用，不能用后来给群指定的机器人。
-    const app = b ? b.bot ?? undefined : cfg.bot.apps?.[id];
+    const app = b ? b.bot ?? undefined : cfg.bot.apps?.[id] ?? schedules.find((s) => s.mode === 'bot' && s.app)?.app;
     const as = hasBot ? botAs(app) : undefined;
     const key = [mainApp(), cfg.me, as, id].join(':');
     const cached = extraChats.get(key);
@@ -307,7 +307,7 @@ export function editorConfig(cfg: Config) {
     proxyInfo: { env: maskFound(envProxy()), system: maskFound(systemProxy()) },
     user: modeView(cfg, 'user'),
     /** name：连着的机器人叫什么，几个就顿号隔开（没开 / 还没认出来 = 空） */
-    bot: { ...modeView(cfg, 'bot'), name: botInfo().map((b) => b.name).join('、') },
+    bot: { ...modeView(cfg, 'bot'), mainApp: mainApp(), name: botInfo().map((b) => b.name).join('、') },
     pollMs: cfg.pollMs,
     maxJobs: cfg.maxJobs,
     /** 一个 API 来源都没配时 claude 打到哪 */
@@ -470,7 +470,7 @@ function cron(body: any, res: ServerResponse): void {
  * 改一个定时任务，立刻生效（左栏点进定时任务后，中栏那排开关 / 编辑框 / 删掉）。跟会话头上的开关一样不走整份保存 ——
  * 设置里可能还有没保存的改动。from = 原来的名字（新建不传）；delete = 删掉它。放回原位置，左栏顺序不跳
  */
-function setSchedule(body: any, res: ServerResponse, cfg: Config, pool: Pool): void {
+async function setSchedule(body: any, res: ServerResponse, cfg: Config, pool: Pool): Promise<void> {
   const from = String(body?.from ?? '');
   if (body?.delete && !from) return void json(res, 400, { error: '缺少要删除的任务名' });
   const i = from ? cfg.schedules.findIndex((x) => x.name === from) : -1;
@@ -481,6 +481,21 @@ function setSchedule(body: any, res: ServerResponse, cfg: Config, pool: Pool): v
   else next.push(body?.schedule);
   const { schedules, errors } = sanitizeSchedules(next);
   if (errors.length) return void json(res, 400, { error: errors.join('；') });
+  if (!body?.delete) {
+    const s = schedules[i >= 0 ? i : schedules.length - 1];
+    const old = cfg.schedules;
+    if (s.on && !cfg.templates[s.template]?.prompt?.trim()) {
+      return void json(res, 400, { error: '先选一个填好了提示词的模板' });
+    }
+    if (s.app && s.chatId && (s.app !== old[i]?.app || s.chatId !== old[i]?.chatId || (s.on && !old[i]?.on))) {
+      try {
+        if (!await botInChat(s.app, s.chatId)) return void json(res, 400, { error: '这个机器人不在该会话中，请先拉它进群或换一个机器人' });
+      } catch (e: any) {
+        return void json(res, 400, { error: `无法确认机器人所在的会话：${e.message}` });
+      }
+      if (cfg.schedules !== old) return void json(res, 409, { error: '检查机器人期间配置已变更，请重新保存' });
+    }
+  }
   commit({ schedules }, cfg, pool);
   log(`定时任务 ${body?.delete ? `删了「${from}」` : `${from ? '改了' : '加了'}「${schedules[i >= 0 ? i : schedules.length - 1].name}」`}`);
   json(res, 200, { ok: true });

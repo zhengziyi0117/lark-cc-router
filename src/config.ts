@@ -184,14 +184,14 @@ export interface Schedule {
   on: boolean;
   /** 五段 cron，本机时区（见 cron.ts） */
   cron: string;
-  /** 用哪个模板跑（项目、权限、模型、API 来源都跟它走）。必选；后来被删了就报错不跑，不悄悄换成别的 */
+  /** 任务指令、项目、权限、模型、API 来源都跟模板走。模板没了就报错不跑 */
   template: string;
-  /** 让它干什么 */
-  prompt: string;
   /** 属于哪个会话、发到哪（`oc_…`，群和私聊都是）。不填 = 发给我自己 */
   chatId?: string;
   /** 谁来发：不填 = 我本人；bot = 机器人（得在那个群里），记录进 bot.db，群里 @机器人 追问能接上 */
   mode?: 'bot';
+  /** 只指定这条任务的发卡机器人。不填跟会话走，发给自己只能用主应用的 open_id */
+  app?: string;
 }
 
 /** 一个入口自己的那份配置 */
@@ -218,7 +218,7 @@ export interface Mode {
    */
   oncall?: Record<string, string>;
   /**
-   * **只有 @机器人 用**。群 id → 这个群用哪个机器人（飞书 appId，得先在 lark-cli 里配好）：@ 它才回，oncall 新话题、定时任务也由它发。
+   * **只有 @机器人 用**。群 id → 这个群用哪个机器人（飞书 appId，得先在 lark-cli 里配好）：@ 它才回，oncall 新话题、未指定机器人的定时任务也由它发。
    * 没指定的群：@ 了哪个就哪个回，没人 @ 的（oncall、定时任务）用主应用的。出现在这里的应用都会连上
    */
   apps?: Record<string, string>;
@@ -544,14 +544,7 @@ export function sanitizeApis(list: unknown, cur: Api[]): { apis: Api[]; errors: 
   return { apis, errors };
 }
 
-/**
- * Google Decisions API 配置过一遍。apiKey 页面上拿不到原值：没传 = 沿用已存的，传空串才是清掉。
- * 什么都没设就返回 undefined，让 config.json 保持干净。
- */
-/**
- * 页面上传来的定时任务表过一遍。坏的不悄悄丢（丢了用户以为存上了）：名字空 / 重、cron 认不出、发到的不是群 id、
- * 没写要干什么，都报出来、整份不收。模板没了不算错 —— 跑的时候跟 @我 的默认模板走
- */
+/** 校验定时任务表。某个任务的模板删了，仍然允许编辑其他任务。 */
 export function sanitizeSchedules(raw: unknown): { schedules: Schedule[]; errors: string[] } {
   const schedules: Schedule[] = [];
   const errors: string[] = [];
@@ -564,11 +557,14 @@ export function sanitizeSchedules(raw: unknown): { schedules: Schedule[]; errors
     else if (schedules.some((x) => x.name === name)) errors.push(`定时任务「${name}」重名了`);
     try { parseCron(cron); } catch (e: any) { errors.push(`定时任务「${label}」的 cron 不对：${e.message}`); }
     if (chatId && !/^oc_[\w-]+$/.test(chatId)) errors.push(`定时任务「${label}」的会话 id 不对`);
-    if (!str(o?.prompt)) errors.push(`定时任务「${label}」没写要干什么`);
     if (!str(o?.template)) errors.push(`定时任务「${label}」没选模板`);
-    const s: Schedule = { name, on: o?.on === true, cron, template: str(o?.template), prompt: str(o?.prompt) };
+    const s: Schedule = { name, on: o?.on === true, cron, template: str(o?.template) };
     if (chatId) s.chatId = chatId;
     if (o?.mode === 'bot') s.mode = 'bot';
+    if (o?.app != null && o.app !== '') {
+      if (!s.mode || !chatId || !/^cli_\w+$/.test(str(o.app))) errors.push(`定时任务「${label}」的发卡机器人不对`);
+      else s.app = str(o.app);
+    }
     schedules.push(s);
   }
   return { schedules, errors };

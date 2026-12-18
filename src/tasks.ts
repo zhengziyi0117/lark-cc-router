@@ -122,7 +122,7 @@ export function runTest(
   return id;
 }
 
-/** 定时任务跑完「结果要不要发」：answer = 发，skip = 不发。输入里带着任务本身，报告 / 汇总类的任务看得出来该发 */
+/** 定时任务跑完后，根据任务名和结果判断要不要发卡。 */
 export const NOTIFY_CRITERIA: Criteria = {
   answer: '结果里有需要人看的内容：异常、报错、风险、指标不对、要人跟进的事；或者任务本来就是要一份报告 / 汇总 / 清单',
   skip: '任务是检查有没有问题，结果是一切正常、没发现需要人关注的',
@@ -133,13 +133,12 @@ export const NOTIFY_PROMPT = '下面是一个定时任务和它跑出来的结�
 const scheduled = new Set<string>();
 
 /**
- * 跑一次定时任务：用会话的模板（任务单独指定了就用它）跑它的提示词，卡片发进它所属的会话（没有就发给我自己），
+ * 跑一次定时任务：指令只在模板里配置，卡片发进它所属的会话（没有就发给我自己），
  * 以谁的身份看 mode：我本人走 REAL、记 history.db；机器人走 botDeps、记 bot.db —— 跟两个入口各自的作业一样，
  * 群里在那张卡片的话题里追问（@我 / @机器人）能接上这个 session。
  *
  * 卡片**跑完才发**，一次发最终那张：定时任务是一份报告，不是在回谁的话，没必要先开一张「处理中」再一路刷。
- * 发之前一律把「任务 + 结果」丢给判定服务（decide）：没问题就不发，只在后台留记录。
- * 判定打不到 / 跑挂了照发 —— 巡检本身坏了也得有人知道。停机 / 手动终止的不发。
+ * 判定打不到 / 跑挂了照发。停机、手动终止、模板指令还没配的不发。
  * db 由调用方按 mode 给（见 app.ts）。重启后后台还看得到。立刻返回作业 id；上一次还没跑完返回 undefined
  */
 export function runSchedule(cfg: Config, pool: Pool, db: Db, s: Schedule, fixed?: Deps): string | undefined {
@@ -147,22 +146,28 @@ export function runSchedule(cfg: Config, pool: Pool, db: Db, s: Schedule, fixed?
   const id = `cron-${randomUUID()}`;
   const mode: ModeName = s.mode ?? 'user';
   const chatId = s.chatId ?? '';
-  // 机器人发的由这个群指定的那个发；发给我自己的用主应用的 —— 存着的 open_id 是它的，别的应用不认
-  const app = s.mode === 'bot' ? cfg.bot.apps?.[chatId] ?? mainApp() : undefined;
-  const deps = fixed ?? (s.mode === 'bot' ? botDeps(app) : REAL);
+  // 发给自己的 open_id 属于主应用，其他应用不能用。
+  const sender = chatId ? s.app ?? cfg.bot.apps?.[chatId] : undefined;
+  const app = mode === 'bot' ? sender ?? mainApp() : undefined;
+  const deps = fixed ?? (mode === 'bot' ? botDeps(app) : REAL);
   // 这个入口的配置，只这一次当这个会话绑了任务选的模板（跟试跑指定模板一个做法）
   const base = scopeOf(cfg, mode);
   const sc: Scope = { ...base, chats: { ...base.chats, [chatId]: s.template } };
-  const profile = sc.templates[s.template] ? profileOf(resolveChat(sc, chatId)) : undefined;
+  const template = sc.templates[s.template] && resolveChat(sc, chatId);
+  const profile = template && profileOf(template);
   const project = profile?.project ?? '';
+  const systemPrompt = template?.prompt.trim() ?? '';
+  const missingPrompt = template && !systemPrompt;
+  // 模板指令只作为系统提示词传一次，不复制到历史、飞书卡片或判定接口。
+  const prompt = `执行定时任务「${s.name}」`;
   const title = `定时 · ${s.name}`;
-  if (!db.claim({ msgId: id, chatId, who: s.name, q: s.prompt, bot: app, profile })) {
+  if (!db.claim({ msgId: id, chatId, who: s.name, q: prompt, bot: app, profile })) {
     log(`定时「${s.name}」作业 ID 已存在，跳过 ${id}`);
     return undefined;
   }
   scheduled.add(s.name);
   const { ac, stop, settle } = registerTask(id);
-  startJob({ id, chatId, who: s.name, q: s.prompt, project, profile, test: true, mode, cron: s.name, bot: app });
+  startJob({ id, chatId, who: s.name, q: prompt, project, profile, test: true, mode, cron: s.name, bot: app });
   log(`定时「${s.name}」${id} @ ${project || '（没配项目）'}`);
   // 事件攒在这儿，跑完拼成卡片一次发出去（跟 web 上「重发到飞书」拼的是同一个 buildCard）
   const b = new CardBuilder();
@@ -174,6 +179,7 @@ export function runSchedule(cfg: Config, pool: Pool, db: Db, s: Schedule, fixed?
     try {
       // 模板被删了：resolveChat 会悄悄落到默认模板，巡检拿错的执行器 / 权限跑 —— 不如直接报出来
       if (!profile) throw new Error(`模板「${s.template}」没了，去这个定时任务的「编辑」里重新选`);
+      if (missingPrompt) throw new Error(`模板「${s.template}」没填提示词，请先在模板里写好任务指令`);
       if (!project) throw new Error(`模板「${s.template}」没配项目`);
       if (!existsSync(project)) throw new Error(`项目路径不存在：${project}`);
       advance(id, 'queued');
@@ -184,7 +190,7 @@ export function runSchedule(cfg: Config, pool: Pool, db: Db, s: Schedule, fixed?
         const usage = new Usage();
         let ok: boolean, why: string | undefined;
         ({ text, ok, error: why } = await runOnApis(sc, chatId, {
-          signal: ac.signal, project, prompt: s.prompt, systemPrompt: promptFor(sc, chatId),
+          signal: ac.signal, project, prompt, systemPrompt,
           onEvent: (e) => {
             checkHealth(sc, db, chatId, project, e, id, deps.sendText);
             if (e.kind === 'init') {
@@ -204,10 +210,10 @@ export function runSchedule(cfg: Config, pool: Pool, db: Db, s: Schedule, fixed?
       }
       if (!error) {
         advance(id, 'judging');
-        const input = `任务：${s.prompt}\n\n跑出来的结果：\n${text.slice(0, 4000)}`;
+        const input = `任务：${s.name}\n\n跑出来的结果：\n${text.slice(0, 4000)}`;
         const cancelled = new Promise<void>((resolve) => ac.signal.addEventListener('abort', () => resolve(), { once: true }));
         const v = await Promise.race([
-          decide(sc, resolveChat(sc, chatId).apis, NOTIFY_PROMPT, input, { ...deps, signal: ac.signal }, NOTIFY_CRITERIA, '按要发处理'),
+          decide(sc, template.apis, NOTIFY_PROMPT, input, { ...deps, signal: ac.signal }, NOTIFY_CRITERIA, '按要发处理'),
           cancelled,
         ]);
         if (!v || ac.signal.aborted) throw new Error(stop().error);
@@ -222,13 +228,13 @@ export function runSchedule(cfg: Config, pool: Pool, db: Db, s: Schedule, fixed?
       pushEvent(id, { kind: 'done', ok: false, text: '' });
     }
     if (ac.signal.aborted) error = stop().error;
-    else if (!skipped) {
+    else if (!skipped && !missingPrompt) {
       try {
         advance(id, 'sending');
         if (!chatId && !sc.me) throw new Error('飞书还没登录（lark-cli），认不出你是谁');
         if (!b.text.trim()) b.text = text || (error ? `_${error}_` : '');
         cardId = await deps.sendCard(chatId || sc.me, buildCard({
-          who: title, q: s.prompt, status: error ? 'failed' : 'done',
+          who: title, q: prompt, status: error ? 'failed' : 'done',
           text: b.text, process: b.process, tools: b.tools, session: b.session, chrono: b.chrono, bare: true,
         }));
         if (!cardId) throw new Error('飞书没有返回消息 ID');

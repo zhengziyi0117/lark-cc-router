@@ -74,6 +74,7 @@ const permLabel = (t) => ({
 const isReadOnly = (t) => riskOf(t) === 0;
 
 let draft = null;          // 设置里正在编的副本；null = 设置没开
+let scheduleDraft = null;  // 从定时任务进来改模板，退出设置时还原没存的表单
 let saved = null;          // draft 的已保存快照，算"改了哪些"用
 let pane = GENERAL;        // 右边在编哪个：GENERAL 或模板名
 let renamed = {};          // 新名 → 原名。模板改名后还能对得上原来那份，"改了几处"才不会数成两处
@@ -133,6 +134,11 @@ async function closeSettings() {
   $('settings').hidden = true; $('stage').hidden = false; draft = null; $('set-stat').hidden = true;
   $('btn-cfg').setAttribute('aria-pressed', 'false');
   history.replaceState(null, '', location.pathname + location.search);
+  if (scheduleDraft) {
+    const { name, where, x } = scheduleDraft;
+    scheduleDraft = null;
+    openSched(name, where, x);
+  }
 }
 /** 位置写进地址栏：刷新回到同一页 */
 function syncHash() {
@@ -244,8 +250,8 @@ function renderNav() {
   const nav = $('set-nav');
   nav.textContent = '';
   const dirty = new Set(changes());
-  const back = withIco(el('button', 'navback', '返回'), 'arrow-left');
-  back.title = '回到主界面（Esc）'; back.onclick = closeSettings;
+  const back = withIco(el('button', 'navback', scheduleDraft ? '返回定时任务' : '返回'), 'arrow-left');
+  back.title = back.textContent + '（Esc）'; back.onclick = closeSettings;
   nav.append(back, el('div', 'navtitle', '设置'));
   nav.appendChild(navItem(GENERAL, '常规', '飞书 · 代理 · 同时跑', dirty.has(GENERAL)));
   nav.appendChild(navItem(ENTRY, '入口', [draft.user.on ? '本人' : '', draft.bot.on ? '机器人' : ''].filter(Boolean).join(' · ') || '都关着', dirty.has(ENTRY)));
@@ -318,7 +324,19 @@ function renderPane() {
   else paneTemplate(head, body, pane);
 }
 /** 重画右边但别跳回顶上（开关判定之类会多出 / 少掉一块） */
-function rerenderPane() { const y = $('set-body').scrollTop; renderPane(); $('set-body').scrollTop = y; }
+function rerenderPane() {
+  const body = $('set-body'), y = body.scrollTop;
+  // 项目、模型异步加载完成时，别打断正在编辑的模板提示词。
+  const typing = body.querySelector('#template-prompt:focus');
+  renderPane();
+  if (typing) {
+    const ta = $('template-prompt');
+    ta.value = typing.value;
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(typing.selectionStart, typing.selectionEnd);
+  }
+  body.scrollTop = y;
+}
 
 /**
  * 表单小件。说明分两种：字符串 = 讲道理的（这是什么、怎么算），收成标题 / 标签旁的 ⓘ；
@@ -1454,15 +1472,21 @@ function paneTemplate(head, body, name) {
   body.appendChild(b1);
 
   // 怎么回
-  const b2 = blk('怎么回', '留空 = 用执行器自己的指令。');
+  const b2 = blk('模板提示词', '自动回复时规定怎么回，定时任务在这里写要执行的指令。');
   // 两段长提示词平时只露开头几行（页面太长），点进去展开改
   const ta = el('textarea', 'prose fold'); ta.rows = 12; ta.value = t.prompt || ''; ta.placeholder = '留空 = 不加系统提示词';
-  ta.setAttribute('aria-label', '系统提示词');
+  ta.id = 'template-prompt'; ta.setAttribute('aria-label', '系统提示词');
   ta.oninput = () => { setOr(t, 'prompt', ta.value.trim()); touch(); };
   const fill = el('button', 'link', '填入内置默认那段');
   // 改了就存，覆盖掉就回不来了：里面有字先问一句
   fill.onclick = async () => { if (ta.value.trim() && !(await ask('用内置默认那段盖掉现在的提示词？', '盖掉'))) return; ta.value = cfg.defaultPrompt; setOr(t, 'prompt', ta.value.trim()); touch(); };
-  const ph = el('p', 'hint'); ph.appendChild(fill);
+  const ph = el('p', 'hint');
+  const count = (cfg.schedules || []).filter((s) => s.template === (renamed[name] || name)).length;
+  if (count || scheduleDraft?.x.template === name) {
+    ph.append('定时任务按这段指令执行。' + (count ? count + ' 个任务在用。' : '') + (n || defs.length ? '这个模板也用于自动回复，建议给定时任务单独建模板。' : ''));
+    ph.append(' ');
+  }
+  ph.appendChild(fill);
   b2.append(ta, ph);
   body.appendChild(b2);
 
@@ -1668,6 +1692,7 @@ function renameTemplate(from, to, input) {
   // 保持在列表里的位置
   draft.templates = Object.fromEntries(Object.entries(draft.templates).map(([k, v]) => [k === from ? to : k, v]));
   const origin = renamed[from] || from;
+  if (scheduleDraft?.x.template === from) scheduleDraft.x.template = to;
   delete renamed[from];
   if (origin !== to) renamed[to] = origin;
   for (const m of [draft.user, draft.bot]) {

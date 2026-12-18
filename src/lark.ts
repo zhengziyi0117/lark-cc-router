@@ -410,6 +410,13 @@ export async function botChats(app: string): Promise<string[]> {
   return (r.data?.chats ?? []).map((c: any) => c.chat_id);
 }
 
+/** 群列表不含私聊，私聊只能选能读到这个会话的机器人。 */
+export async function botInChat(app: string, chatId: string): Promise<boolean> {
+  if ((await botChats(app)).includes(chatId)) return true;
+  const chat = await chatInfo(chatId, botAs(app)).catch(() => undefined);
+  return chat?.data?.chat_mode === 'p2p';
+}
+
 interface BotConnection {
   app: string;
   state: 'connecting' | 'connected' | 'reconnecting' | 'error';

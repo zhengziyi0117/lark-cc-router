@@ -894,10 +894,9 @@ function argSummary(input) {
 }
 const chatIndex = new Map();
 const chatOf = (id) => chatIndex.get(id);
-let bots = [];             // 配了的机器人 [{ app, name }]，主应用的在前。一个的时候页面上不提「哪个」
+let bots = [], botLoad;    // 配了的机器人 [{ app, name }]，主应用的在前
 const botName = (app) => bots.find((b) => b.app === app)?.name || app;
-/** 这个群没人 @ 的时候（定时任务、oncall）由哪个机器人发 */
-const botOf = (chatId) => cfg?.bot.apps?.[chatId] || bots[0]?.app;
+const botOf = (chatId) => cfg.bot.apps?.[chatId] || cfg.bot.mainApp;
 /** 作业是哪个机器人接的：配了几个才写名字。老记录没记，是主应用的 */
 const botTag = (j) => '@' + (bots.length > 1 ? botName(j.bot || bots[0].app) : '机器人');
 /** 不是群消息的作业叫什么：定时任务 / 网页追问 / 试跑 */
@@ -1018,7 +1017,7 @@ es.onmessage = (e) => {
     else if (!draft && hashPane() !== undefined) openSettings(hashPane());
     if (before && setupKey(before) !== setupKey(cfg)) loadSetup();
     if (!before || before.me !== cfg.me || before.bot.on !== cfg.bot.on) {
-      allChats = null; loadChats(); loadBots();
+      allChats = null; loadChats(); botLoad = loadBots();
     } else ensureChats(jobChatIds());
     renderStatus(); renderAll();
   } else if (m.type === 'job') {
@@ -1093,7 +1092,7 @@ function renderStatus() {
 /* ---------- 会话列表 / 项目候选 ---------- */
 async function loadBots() {
   try { bots = (await fetch('/api/bots').then((r) => r.json())).bots || []; } catch (e) { return; }   // 拿不到就当只有一个
-  if (bots.length > 1) { renderGroups(); renderMid(); renderDetail(); }
+  if (bots.length) { renderGroups(); renderMid(); renderDetail(); }
   paintLark();   // 设置「常规」里应用那行按名字显示，名字到了再画一次
 }
 let chatLoad;
@@ -1216,7 +1215,7 @@ function modeRow(chatId, mode, name) {
       pick.append(new Option('机器人：@ 了哪个就哪个回', ''), ...bots.map((b) => new Option('机器人：只用「' + b.name + '」', b.app)));
       if (cur && !bots.some((b) => b.app === cur)) pick.append(new Option('机器人：' + cur + '（lark-cli 里没有了）', cur));
       pick.value = cur;
-      pick.title = '指定了就只有它回，定时任务、oncall 新话题也由它发；没指定的这两样用「' + (bots[0]?.name || '主应用') + '」';
+      pick.title = '指定后只有它回，oncall 和跟随会话的定时任务也由它发。未指定时由主应用发';
       pick.onchange = () => { pick.disabled = true; send({ app: pick.value }); };   // 要去飞书查它在不在群里，一两秒
       row.appendChild(pick);
     }
@@ -1277,7 +1276,7 @@ function schedItem(x) {
   s.title = x.on ? '到点自动跑（点了关掉）' : '关着（点了打开）';
   // 栏窄：模板打头（决定能不能跑），再是下次几点、谁发；cron 和全文放悬停里
   const tplName = cfg.templates[x.template] ? x.template : x.template + '（已删）';
-  const who = x.mode === 'bot' ? '机器人发' : '你发';
+  const who = x.mode === 'bot' ? (botName(x.app || botOf(x.chatId)) || '机器人') + '发' : '你发';
   const txt = el('div', 'stxt');
   const sub = el('small', null, [tplName, x.on ? '' : '关着 · ' + x.cron, who].filter(Boolean).join(' · '));
   sub.title = ['模板 ' + tplName, x.cron, who].join(' · ');
@@ -1297,9 +1296,11 @@ function schedItem(x) {
     if (d.error) { schedErr = { name: x.name, text: d.error }; renderMid(); return; }
     sel = d.id; renderAll();
   }, 'ghost'), 'play', true);
-  run.disabled = busy;
+  const template = cfg.templates[x.template];
+  run.disabled = busy || !template?.prompt?.trim();
   row.append(s, txt, run, withIco(btn('编辑', () => openSched(x.name), 'ghost'), 'pencil', true));
   wrap.appendChild(row);
+  if (!template?.prompt?.trim()) wrap.appendChild(el('span', 'warn', template ? '请先在模板里填写任务指令' : '模板已删除，请重新选择'));
   if (schedErr?.name === x.name) wrap.appendChild(el('span', 'warn', schedErr.text));
   return wrap;
 }
@@ -1317,20 +1318,21 @@ function tplNote(name, p) {
   const t = cfg.templates[name];
   if (!t) { p.className = 'hint bad'; p.textContent = '这个模板已经删了，跑不了'; return; }
   const strict = engineOf(t) === 'codex' && codexApproval(t) === 'never';   // 定时任务常要调 MCP
-  p.className = 'hint' + (strict ? ' bad' : '');
+  const empty = !t.prompt?.trim();
+  p.className = 'hint' + (strict || empty ? ' bad' : '');
   p.textContent = [agentName(t), permLabel(t), t.project ? '在 ' + projName(t.project) + ' 里跑' : '没配项目，跑不了'].join(' · ')
+    + (empty ? '。点铅笔，在模板里填写任务指令' : '')
     + (strict ? '。审批是 never：需要审批的 MCP 调用会被拒绝' : '');
 }
 
 /** 新建 / 编辑定时任务。会话是定的（从哪个会话点进来就是哪个），保存即生效 */
-function openSched(name, chatId = '') {
+function openSched(name, chatId = '', pending) {
   const orig = name ? schedOf(name) : null;
   const where = orig ? orig.chatId || '' : chatId;
   let n = '巡检', k = 2;
   while (schedOf(n)) n = '巡检' + k++;
-  // 模板必选：新建时先填这个会话现在用的（你发看 @我、机器人发看 @机器人），要换就在下拉里换
   const now = (where && resolvedFor('user', where)?.template) || cfg.user.defaultTemplate;
-  const x = orig ? JSON.parse(JSON.stringify(orig)) : { name: n, on: true, cron: '0 9 * * 1-5', template: now, prompt: '', ...(where && { chatId: where }) };
+  const x = pending || (orig ? { ...orig } : { name: n, on: true, cron: '0 9 * * 1-5', template: now, ...(where && { chatId: where }) });
   const title = (orig ? '编辑' : '新建') + '定时任务';
   const d = el('dialog', 'sheetdlg'), sheet = el('div', 'sheet');
   sheet.setAttribute('aria-label', title);
@@ -1342,21 +1344,41 @@ function openSched(name, chatId = '') {
 
   const nm = el('input'); nm.value = x.name;
   nm.oninput = () => { x.name = nm.value.trim(); };
-  // 谁来发：跟两个入口一个意思。模板「跟会话走」= 这个会话在这个入口上绑的那个，换了入口跟着变
-  const who = el('select'); who.setAttribute('aria-label', '谁来发');
-  who.append(new Option('你（以你的身份发）', ''), new Option('机器人', 'bot'));
-  who.value = x.mode || '';
   const tpl = tplSelect(x.template);
   const tplHint = el('p', 'hint');
-  tpl.onchange = () => { x.template = tpl.value; tplNote(x.template, tplHint); };
-  tplNote(x.template, tplHint);
-  who.onchange = () => { if (who.value) x.mode = 'bot'; else delete x.mode; whoHint.textContent = whoText(); };
-  const whoText = () => x.mode === 'bot'
-    ? (where ? (bots.length > 1 ? '「' + botName(botOf(where)) + '」发，它' : '机器人') + '得在这个群里。群里在卡片的话题里 @机器人 追问能接着这次查' : '机器人私聊你')
-    : (where ? '以你的身份发。群里在卡片的话题里 @你 追问能接着这次查（这个会话得开着 @我 自动回）' : '以你的身份发给你自己');
-  const whoHint = el('p', 'hint', whoText());
-  const g = el('div', 'grid2');
-  g.append(fi('名字', nm), fi('用哪个模板跑', tpl, tplHint), fi('谁来发', who, whoHint));
+  const edit = withIco(btn('编辑模板', () => {
+    scheduleDraft = { name, where, x };
+    d.close();
+    openSettings(x.template);
+    $('template-prompt')?.focus();
+  }, 'ghost'), 'pencil', true);
+  const picker = el('div', 'inrow'); picker.append(tpl, edit);
+  tpl.onchange = () => { x.template = tpl.value; edit.disabled = !cfg.templates[x.template]; tplNote(x.template, tplHint); };
+  tpl.onchange();
+
+  const who = el('select'); who.setAttribute('aria-label', '谁来发');
+  const whoHint = el('p', 'hint');
+  const senders = () => {
+    const def = botName(botOf(where)) || '主应用';
+    who.replaceChildren(new Option('你本人', ''), new Option(where ? '跟随会话 · ' + def : '主应用机器人 · ' + def, 'bot'));
+    if (where) for (const b of bots) {
+      const duplicate = bots.some((o) => o.name === b.name && o.app !== b.app);
+      who.add(new Option('机器人 · ' + b.name + (duplicate ? '（' + b.app + '）' : ''), b.app));
+    }
+    if (x.app && !bots.some((b) => b.app === x.app)) who.add(new Option(x.app + '（未识别）', x.app));
+    who.value = x.app || x.mode || '';
+    whoHint.textContent = x.mode !== 'bot' ? '以你的身份发到' + (where ? '这个会话' : '自己的私聊')
+      : !where ? '发给自己只能使用主应用的机器人'
+      : x.app ? '仅这条任务用它发，自动回复仍按会话设置'
+      : '使用会话指定的机器人，未指定时用主应用';
+  };
+  who.onchange = () => {
+    setOr(x, 'mode', who.value ? 'bot' : '');
+    setOr(x, 'app', who.value === 'bot' ? '' : who.value);
+    senders();
+  };
+  senders();
+  botLoad?.then(senders);
 
   // 什么时候：手填 cron，底下预览接下来几次
   const cron = el('input'); cron.value = x.cron; cron.spellcheck = false; cron.placeholder = '分 时 日 月 周，比如 0 9 * * 1-5（工作日 9 点）、*/30 * * * *（每半小时）';
@@ -1372,13 +1394,10 @@ function openSched(name, chatId = '') {
   cron.oninput = () => { x.cron = cron.value.trim(); clearTimeout(tm); tm = setTimeout(preview, 300); };
   preview();
 
-  const ta = el('textarea', 'prose'); ta.rows = 5; ta.value = x.prompt;
-  ta.placeholder = '比如：看一下最近一小时的错误日志和告警，有异常就列出来、说说可能的原因；都正常就说一切正常';
-  ta.oninput = () => { x.prompt = ta.value.trim(); };
-
-  body.append(g, fi('什么时候（本机时间）', cron, prev),
-    fi('让它干什么', ta, '跑完会判断要不要发：有问题、或者本来就是要一份报告 / 汇总的才发；只是检查、结果一切正常的不发，只在后台留记录'),
-    sw(x.on, '到点自动跑', (on) => { x.on = on; }));
+  const g = el('div', 'grid2');
+  g.append(fi('名字', nm), fi('用哪个模板跑', picker, tplHint), fi('谁来发', who, whoHint), fi('什么时候（本机时间）', cron, prev));
+  body.append(g, sw(x.on, '到点自动跑', (on) => { x.on = on; }),
+    el('p', 'hint', '有异常或需要报告时发卡片，巡检正常时只留记录。'));
 
   const foot = el('footer', 'sfoot');
   const stat = el('span', 'note'); stat.style.margin = '0';

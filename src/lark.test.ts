@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { botConnections, botIdentity, chatActivity, consume, deleteMessage, kitOf, replyCard, updateCard } from './lark.ts';
+import { botConnections, botIdentity, botInChat, chatActivity, consume, deleteMessage, kitOf, replyCard, updateCard } from './lark.ts';
 
 test('同一条消息回两次是两张卡片 —— 幂等键按消息 id 固定的话，飞书直接返回第一次那条，「再跑一次」的新卡片发不出去', { skip: process.platform === 'win32' }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'lcr-lark-'));
@@ -31,6 +31,10 @@ test('指定了机器人的每个调用都带它的 --profile，没指定的不�
   const dir = mkdtempSync(join(tmpdir(), 'lcr-profile-'));
   writeFileSync(join(dir, 'lark-cli'), `#!/bin/sh
 echo "$@" | tr '\\n' ' ' >> "${dir}/log"; echo >> "${dir}/log"
+case "$*" in
+  *+chat-list*'--profile cli_b'*) echo '{"data":{"chats":[{"chat_id":"oc_group"}]}}'; exit ;;
+  *chats/oc_dm*'--profile cli_b'*) echo '{"data":{"chat_mode":"p2p"}}'; exit ;;
+esac
 echo '{"ok":true,"data":{"message_id":"om","card_id":"kc","open_id":"ou_b","app_name":"乙"}}'
 `, { mode: 0o755 });
   const prev = process.env.LCR_LARK_CLI;
@@ -48,6 +52,9 @@ echo '{"ok":true,"data":{"message_id":"om","card_id":"kc","open_id":"ou_b","app_
   for (const l of b) assert.match(l, /--as bot --profile cli_b/);
   for (const l of await all('bot')) { assert.match(l, /--as bot/); assert.doesNotMatch(l, /--profile/); }
   assert.deepEqual(await botIdentity('cli_b'), { name: '乙', app: 'cli_b', ids: ['ou_b', 'cli_b'] });
+  assert.equal(await botInChat('cli_b', 'oc_group'), true);
+  assert.equal(await botInChat('cli_b', 'oc_dm'), true);
+  assert.equal(await botInChat('cli_other', 'oc_group'), false);
 });
 
 test('活跃时间查询跨页面最多同时起四个 CLI，一个失败不影响其余会话', { skip: process.platform === 'win32' }, async t => {

@@ -507,19 +507,25 @@ test('Google Decisions API 配置：密钥不下发页面、没传沿用已存�
   assert.equal('decisionApi' in JSON.parse(readFileSync(p, 'utf8')), false, '清空后从文件里删掉键');
 });
 
-test('定时任务表：好的原样收（多余空白收掉），名字空 / 重、cron 坏、发到的不是群、没写要干什么都报出来', () => {
-  const ok = sanitizeSchedules([{ name: ' 巡检 ', on: true, cron: '0  9 * * 1-5', template: 't', prompt: '看告警', chatId: 'oc_1', mode: 'bot', junk: 1 }]);
-  assert.deepEqual(ok, { schedules: [{ name: '巡检', on: true, cron: '0 9 * * 1-5', template: 't', prompt: '看告警', chatId: 'oc_1', mode: 'bot' }], errors: [] });
-  assert.deepEqual(sanitizeSchedules([{ name: 'x', cron: '* * * * *', prompt: 'p', mode: 'user', template: 't' }]).schedules[0], { name: 'x', on: false, cron: '* * * * *', template: 't', prompt: 'p' }, '默认值不落盘');
+test('定时任务只保存模板引用和发送配置，旧提示词不会写入模板', () => {
+  const old = { name: '巡检', on: true, cron: '0 9 * * 1-5', template: 't', prompt: '旧指令', chatId: 'oc_1', mode: 'bot' };
+  const cfg = loadConfig(tmp({}, { templates: { t: { prompt: '模板指令' } }, schedules: [old] }));
+  assert.equal(cfg.templates.t.prompt, '模板指令');
+  assert.ok(!('prompt' in cfg.schedules[0]));
+  const ok = sanitizeSchedules([{ ...old, name: ' 巡检 ', cron: '0  9 * * 1-5', app: 'cli_a', junk: 1 }]);
+  assert.deepEqual(ok, { schedules: [{ name: '巡检', on: true, cron: '0 9 * * 1-5', template: 't', chatId: 'oc_1', mode: 'bot', app: 'cli_a' }], errors: [] });
+  assert.deepEqual(sanitizeSchedules([{ name: 'x', cron: '* * * * *', mode: 'user', template: 't' }]), { schedules: [{ name: 'x', on: false, cron: '* * * * *', template: 't' }], errors: [] });
   const bad = sanitizeSchedules([
     { name: '', cron: '* * * * *', prompt: 'x', template: 't' },
     { name: 'a', cron: '* * * * *', prompt: 'x', template: 't' }, { name: 'a', cron: '* * * * *', prompt: 'x', template: 't' },
     { name: 'b', cron: '61 * * * *', prompt: 'x', template: 't' },
     { name: 'c', cron: '* * * * *', prompt: 'x', template: 't', chatId: 'ou_someone' },
-    { name: 'd', cron: '* * * * *', prompt: '', template: 't' },
+    { ...old, name: 'd', app: 'other' },
+    { ...old, name: 'self', app: 'cli_a', chatId: '' },
+    { ...old, name: 'user', app: 'cli_a', mode: 'user' },
     { name: 'e', cron: '* * * * *', prompt: 'x' },
   ]);
-  assert.equal(bad.errors.length, 6, bad.errors.join('\n'));
+  assert.equal(bad.errors.length, 8, bad.errors.join('\n'));
   assert.equal(sanitizeSchedules('不是数组').schedules.length, 0);
 });
 

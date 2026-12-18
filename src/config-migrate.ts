@@ -44,6 +44,8 @@ export function migrateLegacy(raw: Record<string, any>): Record<string, any> {
  */
 export function migrate(raw: Record<string, any>): Record<string, any> {
   migrateLegacy(raw);
+  // 任务指令只认模板，不把旧任务的内容写进可能共用的模板。
+  if (Array.isArray(raw.schedules)) for (const s of raw.schedules) delete s?.prompt;
   const judges = raw.judges && typeof raw.judges === 'object' ? raw.judges : {};
   const gateways = raw.gateways && typeof raw.gateways === 'object' ? raw.gateways : {};
   for (const t of Object.values<any>(raw.templates ?? {})) {

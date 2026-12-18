@@ -543,7 +543,8 @@ test('同毫秒触发多次定时和试跑，结果不会互相覆盖；认领�
   t.mock.method(Date, 'now', () => 123456789);
   const cfg = withJudge(testCfg('oc_many')), db = tmpDb(), pool = new Pool(2);
   const f = fake(async (o) => ({ ok: true, text: o.prompt }));
-  const schedule = (name: string) => runSchedule(cfg, pool, db, { name, on: true, cron: '* * * * *', template: 't', prompt: name }, f.deps)!;
+  cfg.templates.t.prompt = '按任务名执行';
+  const schedule = (name: string) => runSchedule(cfg, pool, db, { name, on: true, cron: '* * * * *', template: 't' }, f.deps)!;
   t.mock.method(db, 'claim', () => false, { times: 1 });
   assert.equal(schedule('A'), undefined);
   const ids = ['A', 'B'].map(schedule);
@@ -551,7 +552,7 @@ test('同毫秒触发多次定时和试跑，结果不会互相覆盖；认领�
   const tests = ['C', 'D'].map((prompt) => runTest(cfg, pool, db, { chatId: 'oc_many', project, prompt }, f.deps));
   assert.equal(new Set([...ids, ...tests]).size, 4);
   const rows = await Promise.all(ids.map((id) => settled(db, id)));
-  assert.deepEqual(rows.map((r) => [r.who, r.answer, r.posted]), [['A', 'A', true], ['B', 'B', true]]);
+  assert.deepEqual(rows.map((r) => [r.who, r.answer, r.posted]), [['A', '执行定时任务「A」', true], ['B', '执行定时任务「B」', true]]);
   await tick();
   assert.equal(f.calls.length, 4);
   assert.deepEqual(snapshot().filter((j) => tests.includes(j.id)).map((j) => [j.answer, j.profile?.project]), [['C', project], ['D', project]]);
@@ -565,12 +566,17 @@ test('定时任务：跑完判定，没问题不发卡片、后台留记录；�
   const cfg = withJudge(fullCfg('oc_x'));
   const db = tmpDb();
 
-  const id1 = runSchedule(cfg, new Pool(3), db, { name: '巡检', on: true, cron: '* * * * *', template: 't', prompt: '看下告警' }, f.deps)!;
+  cfg.templates.t.prompt = '看下告警';
+  const id1 = runSchedule(cfg, new Pool(3), db, { name: '巡检', on: true, cron: '* * * * *', template: 't' }, f.deps)!;
   const r1 = await settled(db, id1);
   assert.equal(r1.status, 'skipped');
   assert.match(r1.reason ?? '', /^不用发：一切正常/);
   assert.deepEqual(f.replies, [], '判了不用发：一张卡片都不发');
-  assert.match(String(asked[2]), /任务：看下告警[\s\S]*全部正常/, '判的是任务 + 跑出来的结论');
+  assert.equal(f.calls[0].systemPrompt, '看下告警');
+  assert.equal(f.calls[0].prompt, '执行定时任务「巡检」');
+  assert.equal(r1.q, f.calls[0].prompt);
+  assert.match(String(asked[2]), /任务：巡检[\s\S]*全部正常/);
+  assert.doesNotMatch(String(asked[2]), /看下告警/, '系统提示词不发到判定接口');
   assert.deepEqual(asked[4], NOTIFY_CRITERIA, '选项换成「要不要发」');
   assert.equal(f.calls[0].project, tmpdir(), '项目跟着任务选的模板走');
 
@@ -582,9 +588,10 @@ test('定时任务：跑完判定，没问题不发卡片、后台留记录；�
     proj = o.project; release = () => r({ text: '磁盘 95%', ok: true });
     emit(o, { kind: 'tool', name: 'Bash', input: { command: 'df -h' } } as any); emit(o, { kind: 'text', text: '磁盘 95%' });
   });
-  const id2 = runSchedule(cfg, new Pool(3), db, { name: '磁盘', on: true, cron: '* * * * *', template: 't', prompt: '看磁盘', chatId: 'oc_grp', mode: 'bot' }, f.deps)!;
+  cfg.templates.t.prompt = '看磁盘';
+  const id2 = runSchedule(cfg, new Pool(3), db, { name: '磁盘', on: true, cron: '* * * * *', template: 't', chatId: 'oc_grp', mode: 'bot' }, f.deps)!;
   await tick();
-  assert.equal(runSchedule(cfg, new Pool(3), db, { name: '磁盘', on: true, cron: '* * * * *', template: 't', prompt: '看磁盘' }, f.deps), undefined, '上一次还在跑');
+  assert.equal(runSchedule(cfg, new Pool(3), db, { name: '磁盘', on: true, cron: '* * * * *', template: 't' }, f.deps), undefined, '上一次还在跑');
   release();
   const r2 = await settled(db, id2);
   assert.equal(r2.status, 'done');
@@ -595,19 +602,29 @@ test('定时任务：跑完判定，没问题不发卡片、后台留记录；�
   assert.equal(proj, tmpdir());
 
   // 模板被删了：不悄悄换成默认模板跑，报出来（失败卡片照发）
-  const id3 = runSchedule(cfg, new Pool(3), db, { name: '没模板', on: true, cron: '* * * * *', template: '删了', prompt: 'x' }, f.deps)!;
+  const id3 = runSchedule(cfg, new Pool(3), db, { name: '没模板', on: true, cron: '* * * * *', template: '删了' }, f.deps)!;
   const r3 = await settled(db, id3);
   assert.equal(r3.status, 'failed');
   assert.match(r3.error ?? '', /模板「删了」没了/);
+});
+
+test('定时任务模板指令留空时只在本地报错，不执行也不发卡', async () => {
+  const cfg = fullCfg('oc_x'), db = tmpDb(), f = answering();
+  cfg.templates.t.prompt = '  ';
+  const id = runSchedule(cfg, new Pool(1), db, { name: '空指令', on: true, cron: '* * * * *', template: 't' }, f.deps)!;
+  const r = await settled(db, id);
+  assert.equal(r.status, 'failed');
+  assert.match(r.error ?? '', /没填提示词/);
+  assert.deepEqual([f.calls, f.replies], [[], []]);
 });
 
 test('定时任务单独指定了模板：在它的卡片上追问也用那个模板，接得上那次 session', async () => {
   const f = fake(async (o) => { emit(o, { kind: 'init', sessionId: 'cs9' }, { kind: 'text', text: '有异常' }); return { text: '有异常', ok: true, sessionId: 'cs9' }; });
   const cfg = fullCfg('oc_t');
   const other = mkdtempSync(join(tmpdir(), 'lcr-tpl-'));
-  cfg.templates.巡检 = { project: other };
+  cfg.templates.巡检 = { project: other, prompt: '看告警' };
   const db = tmpDb();
-  const id = runSchedule(cfg, new Pool(3), db, { name: '指定模板', on: true, cron: '* * * * *', prompt: '巡检', chatId: 'oc_t', template: '巡检' }, f.deps)!;
+  const id = runSchedule(cfg, new Pool(3), db, { name: '指定模板', on: true, cron: '* * * * *', chatId: 'oc_t', template: '巡检' }, f.deps)!;
   await settled(db, id);
   assert.equal(f.calls[0].project, other);
   // 会话自己绑的是 t（项目 tmpdir）。卡片是直接发在群里的，有人在它底下开话题追问：话题 id 是新的，引用指着那张卡片
@@ -742,7 +759,8 @@ test('终止排队中的机器人、试跑、定时任务可立即收尾，不�
   await pool.acquire();
   const bot = investigate(cfg, pool, db, msg({ message_id: 'om_wait', chat_id: 'oc_wait' }), f.deps, 'bot');
   const trial = runTest(cfg, pool, db, { chatId: 'oc_wait', project: tmpdir(), prompt: '试跑' }, f.deps);
-  const cron = runSchedule(cfg, pool, db, { name: '排队', template: 't', on: true, cron: '* * * * *', prompt: '任务' }, f.deps)!;
+  cfg.templates.t.prompt = '任务';
+  const cron = runSchedule(cfg, pool, db, { name: '排队', template: 't', on: true, cron: '* * * * *' }, f.deps)!;
   const ids = ['om_wait', trial, cron];
   for (const id of ids) assert.equal(stopJob(id), true);
   await bot;
@@ -797,7 +815,8 @@ test('停止时中断实际判定 HTTP，不转给下一家，也不留下运行
     if (cron) cfg.decisionApi = { on: false, llm: { format: 'openai', baseUrl, model: 'model' } };
     if (path === '/v1beta/decisions') cfg.decisionApi = { on: true, baseUrl, apiKey: 'fake' };
     const received = once(server, 'request');
-    const id = cron ? runSchedule(cfg, pool, db, { name: '巡检终止', on: true, cron: '* * * * *', template: 't', prompt: '巡检' }, f.deps)! : 'om_http_' + seen.length;
+    if (cron) cfg.templates.t.prompt = '看告警';
+    const id = cron ? runSchedule(cfg, pool, db, { name: '巡检终止', on: true, cron: '* * * * *', template: 't' }, f.deps)! : 'om_http_' + seen.length;
     const pending = cron ? settled(db, id) : investigate(cfg, pool, db, msg({ message_id: id, chat_id: 'oc_http' }), f.deps);
     const [req, res] = await received;
     assert.equal(req.url, path);
@@ -949,14 +968,17 @@ test('oncall、定时任务没人 @：由群指定的机器人发，没指定的
     cfg.bot.apps = { oc_on: 'cli_b' };
     await oncallRound(cfg, dbs, [topic({ message_id: 'om_o2' })], f);
     assert.deepEqual(['om_o1', 'om_o2'].map((id) => dbs.bot.get(id)?.bot), ['cli_main', 'cli_b']);
-    const t = { on: true, cron: '* * * * *', template: 't', prompt: 'x' };
+    cfg.templates.t.prompt = '看告警';
+    const t = { on: true, cron: '* * * * *', template: 't' };
     const ran = async (s: object) => {
       const id = runSchedule(cfg, new Pool(3), dbs.bot, { name: JSON.stringify(s), ...t, ...s }, f.deps)!;
       for (let i = 0; i < 50 && dbs.bot.get(id)?.status === 'running'; i++) await tick();
       return dbs.bot.get(id)?.bot;
     };
     assert.equal(await ran({ mode: 'bot', chatId: 'oc_on' }), 'cli_b');
-    await new Promise((r) => setTimeout(r, 2));   // 作业 id 是毫秒时间戳
+    assert.equal(await ran({ mode: 'bot', chatId: 'oc_on', app: 'cli_other' }), 'cli_other');
+    assert.equal(cfg.bot.apps.oc_on, 'cli_b');
+    assert.equal(await ran({ mode: 'bot', chatId: 'oc_free' }), 'cli_main');
     assert.equal(await ran({ mode: 'bot' }), 'cli_main');
   } finally {
     pinApp('');
