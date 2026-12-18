@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,11 +13,11 @@ import {
 import { readFileSync, statSync, existsSync } from 'node:fs';
 import { pinApp, type Message } from './lark.ts';
 import type { AgentEvent, RunOptions, RunResult } from './agent.ts';
-import type { Verdict } from './judge.ts';
+import { callJudge, type Verdict } from './judge.ts';
 import type { Config, Scope } from './config.ts';
 import { Db } from './db.ts';
 import { Pool } from './store.ts';
-import { snapshot } from './bus.ts';
+import { resending, snapshot } from './bus.ts';
 
 const ME = 'ou_me';
 const cfg = { me: ME, self: false };
@@ -237,6 +239,27 @@ test('Codex 在跑时接收话题补充，两条消息共用一个并发名额�
     assert.match(db.recent(2).find(r => r.msgId === 'om_more')!.reason!, /原卡片/);
   } finally { finish.resolve(); await first; }
   assert.deepEqual(db.recent(2).map(r => r.status), ['done', 'done']);
+});
+
+test('Codex 审批策略变更后，追问开新轮次才会应用新策略', { timeout: 3000 }, async () => {
+  const db = tmpDb(), cfg = testCfg('oc_policy'), pool = new Pool(1);
+  cfg.templates.t = { agent: 'codex', project: tmpdir(), codexSandbox: 'workspace-write', codexApproval: 'on-request' };
+  const f = fake(async (o, n) => {
+    o.onSteerReady!(async () => true);
+    emit(o, { kind: 'init', sessionId: 'codex:policy' }, { kind: 'text', text: '查' });
+    return n === 1 ? untilAborted(o) : { ok: true, text: '答' };
+  });
+  f.deps.threadIdOf = async () => 'omt_policy';
+  const first = investigate(cfg, pool, db, msg({ message_id: 'om_policy1', chat_id: 'oc_policy' }), f.deps);
+  try {
+    await tick();
+    cfg.templates.t.codexApproval = 'never';
+    await investigate(cfg, pool, db, msg({ message_id: 'om_policy2', chat_id: 'oc_policy', thread_id: 'omt_policy' }), f.deps);
+    assert.deepEqual(f.calls.map((o) => o.codex?.approval), ['on-request', 'never']);
+    assert.equal(f.calls[1].codex?.resume, 'policy');
+    assert.equal(db.get('om_policy1')?.profile?.permission, 'workspace-write / on-request');
+    assert.equal(db.get('om_policy2')?.profile?.permission, 'workspace-write / never');
+  } finally { stopJob('om_policy1'); await first; }
 });
 
 test('群里直接 @我 是新问题：不掐同群在跑的，也不接它的 session', async () => {
@@ -516,6 +539,25 @@ test('开了 Google Decisions API：优先走它（纯订阅也能判，多维�
 
 const settled = async (db: Db, id: string) => { while (db.get(id)?.status === 'running') await tick(); return db.get(id)!; };
 
+test('同毫秒触发多次定时和试跑，结果不会互相覆盖；认领失败不执行', { timeout: 3000 }, async (t) => {
+  t.mock.method(Date, 'now', () => 123456789);
+  const cfg = withJudge(testCfg('oc_many')), db = tmpDb(), pool = new Pool(2);
+  const f = fake(async (o) => ({ ok: true, text: o.prompt }));
+  const schedule = (name: string) => runSchedule(cfg, pool, db, { name, on: true, cron: '* * * * *', template: 't', prompt: name }, f.deps)!;
+  t.mock.method(db, 'claim', () => false, { times: 1 });
+  assert.equal(schedule('A'), undefined);
+  const ids = ['A', 'B'].map(schedule);
+  const project = mkdtempSync(join(tmpdir(), 'lcr-trial-'));
+  const tests = ['C', 'D'].map((prompt) => runTest(cfg, pool, db, { chatId: 'oc_many', project, prompt }, f.deps));
+  assert.equal(new Set([...ids, ...tests]).size, 4);
+  const rows = await Promise.all(ids.map((id) => settled(db, id)));
+  assert.deepEqual(rows.map((r) => [r.who, r.answer, r.posted]), [['A', 'A', true], ['B', 'B', true]]);
+  await tick();
+  assert.equal(f.calls.length, 4);
+  assert.deepEqual(snapshot().filter((j) => tests.includes(j.id)).map((j) => [j.answer, j.profile?.project]), [['C', project], ['D', project]]);
+  assert.deepEqual(rows[0].profile, { template: 't', agent: 'claude', model: '', permission: 'auto', project: tmpdir(), apis: ['gw'] });
+});
+
 test('定时任务：跑完判定，没问题不发卡片、后台留记录；有问题发进它的会话；上一次没跑完不叠着跑', async () => {
   const f = fake(async (o) => { emit(o, { kind: 'init', sessionId: 'cs1' }, { kind: 'text', text: '全部正常' }); return { text: '全部正常', ok: true }; });
   let asked: unknown[] = [];
@@ -692,6 +734,123 @@ test('后台终止：只掐点的那个，卡片收成「已手动停止」；�
   await job;
   assert.equal(db.recent(1)[0].error, '后台终止');
   assert.equal(stopJob('om_w'), false, '收完尾就不在了');
+});
+
+test('终止排队中的机器人、试跑、定时任务可立即收尾，不占名额、不开卡', { timeout: 3000 }, async () => {
+  const cfg = testCfg('oc_wait'), pool = new Pool(1), db = tmpDb();
+  const f = fake(async () => ({ ok: true, text: '不该执行' }));
+  await pool.acquire();
+  const bot = investigate(cfg, pool, db, msg({ message_id: 'om_wait', chat_id: 'oc_wait' }), f.deps, 'bot');
+  const trial = runTest(cfg, pool, db, { chatId: 'oc_wait', project: tmpdir(), prompt: '试跑' }, f.deps);
+  const cron = runSchedule(cfg, pool, db, { name: '排队', template: 't', on: true, cron: '* * * * *', prompt: '任务' }, f.deps)!;
+  const ids = ['om_wait', trial, cron];
+  for (const id of ids) assert.equal(stopJob(id), true);
+  await bot;
+  await tick();
+  for (const id of ids) {
+    const job = snapshot().find((j) => j.id === id)!;
+    assert.equal(job.error, '后台终止');
+    assert.deepEqual(job.trace?.map((t) => t.step), ['received', 'queued', 'cancelling', 'finished']);
+    assert.ok(!job.posted);
+  }
+  assert.equal(db.get(cron)?.error, '后台终止');
+  let granted = false;
+  const next = pool.acquire().then(() => { granted = true; });
+  await tick();
+  assert.equal(granted, false);
+  pool.release();
+  await next;
+  pool.release();
+  assert.deepEqual([f.calls.length, f.replies.length, f.created.length], [0, 0, 0]);
+});
+
+test('判定期间终止，迟到的结果不触发回复', { timeout: 3000 }, async () => {
+  const db = tmpDb(), f = fake(async () => ({ ok: true, text: '不该执行' }));
+  const verdict = Promise.withResolvers<Verdict>();
+  f.deps.judge = () => verdict.promise;
+  const job = investigate(judgedCfg('oc_judge'), new Pool(1), db, msg({ message_id: 'om_judge', chat_id: 'oc_judge' }), f.deps);
+  assert.equal(stopJob('om_judge'), true);
+  await job;
+  verdict.resolve({ decision: 'answer', reason: '迟到' });
+  await tick();
+  assert.equal(db.get('om_judge')?.error, '后台终止');
+  assert.equal(f.calls.length, 0);
+});
+
+test('停止时中断实际判定 HTTP，不转给下一家，也不留下运行中的作业', { timeout: 5000 }, async (t) => {
+  const paths = ['/v1beta/decisions', '/v1/messages', '/chat/completions'];
+  const seen: string[] = [];
+  const server = createServer((req) => { seen.push(req.url!); });
+  server.listen(0, '127.0.0.1');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await once(server, 'listening');
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const baseUrl = 'http://127.0.0.1:' + addr.port;
+  const pool = new Pool(1), db = tmpDb();
+  const f = fake(async () => ({ ok: true, text: '正常' }));
+  f.deps.judge = callJudge;
+  for (const path of paths) {
+    const cfg = judgedCfg('oc_http');
+    cfg.apis = ['a', 'b'].map((name) => ({ name, kind: 'gateway', baseUrl }));
+    const cron = path === '/chat/completions';
+    if (cron) cfg.decisionApi = { on: false, llm: { format: 'openai', baseUrl, model: 'model' } };
+    if (path === '/v1beta/decisions') cfg.decisionApi = { on: true, baseUrl, apiKey: 'fake' };
+    const received = once(server, 'request');
+    const id = cron ? runSchedule(cfg, pool, db, { name: '巡检终止', on: true, cron: '* * * * *', template: 't', prompt: '巡检' }, f.deps)! : 'om_http_' + seen.length;
+    const pending = cron ? settled(db, id) : investigate(cfg, pool, db, msg({ message_id: id, chat_id: 'oc_http' }), f.deps);
+    const [req, res] = await received;
+    assert.equal(req.url, path);
+    req.resume();
+    const closed = once(res, 'close');
+    if (cron) { res.write('{'); await tick(); } // 响应体读到一半也能停
+    assert.equal(stopJob(id), true);
+    await Promise.all([closed, pending]);
+    assert.equal(db.get(id)?.status, 'failed');
+    assert.equal(db.get(id)?.error, '后台终止');
+    assert.equal(stopJob(id), false);
+  }
+  assert.deepEqual(seen, paths);
+  assert.equal(f.calls.length, 1, '只有定时任务先执行再判定');
+  assert.deepEqual(f.replies, []);
+});
+
+test('刚交出名额、排队任务还未恢复时终止，名额可继续使用', { timeout: 3000 }, async () => {
+  const cfg = testCfg('oc_wait'), pool = new Pool(1), db = tmpDb();
+  const f = fake(async () => ({ ok: true, text: '不该执行' }));
+  await pool.acquire();
+  const job = investigate(cfg, pool, db, msg({ message_id: 'om_granted', chat_id: 'oc_wait' }), f.deps, 'bot');
+  pool.release();
+  assert.ok(stopJob('om_granted'));
+  await job;
+  assert.equal(db.get('om_granted')?.status, 'failed');
+  assert.deepEqual([f.calls.length, f.created.length, f.replies.length], [0, 0, 0]);
+  assert.equal(await pool.acquire(), true);
+  pool.release();
+});
+
+test('同一会话的追问在排队中被终止，后续追问仍等前一条收尾', { timeout: 3000 }, async () => {
+  const db = tmpDb(), pool = new Pool(2), cfg = testCfg('oc_wait');
+  db.setSession('omt_wait', 'wait');
+  const finishFirst = Promise.withResolvers<void>();
+  const f = fake(async (o, n) => {
+    if (n === 1) await finishFirst.promise;
+    return { ok: true, text: o.prompt };
+  });
+  const ask = (id: string) => investigate(cfg, pool, db, msg({ message_id: id, content: id, chat_id: 'oc_wait', thread_id: 'omt_wait' }), f.deps);
+  await pool.acquire();
+  await pool.acquire();
+  const first = ask('om_wait1'), second = ask('om_wait2'), third = ask('om_wait3');
+  assert.equal(stopJob('om_wait2'), true);
+  await second;
+  assert.equal(db.get('om_wait2')?.error, '后台终止');
+  pool.release();
+  pool.release();
+  await tick();
+  assert.equal(f.calls.length, 1);
+  finishFirst.resolve();
+  await Promise.all([first, third]);
+  assert.deepEqual(f.calls.map((o) => o.prompt), ['om_wait1', 'om_wait3']);
 });
 
 /* ---------- oncall 群：新话题不用 @ 也回 ---------- */
@@ -982,7 +1141,10 @@ test('再跑一次：回原消息再跑一遍、不再判定；还在跑的不�
   await investigate({ ...fc, ...fc.user }, new Pool(3), db, m, f.deps);
   assert.equal(f.calls.length, 1, '正常路径：认领过的不再回');
 
-  await rerunMessage(fc, new Pool(3), db, 'om_r', 'user', f.deps);
+  const rerun = rerunMessage(fc, new Pool(3), db, 'om_r', 'user', f.deps);
+  assert.ok(resending.has('om_r'), '取原消息时与重发互斥');
+  await assert.rejects(rerunMessage(fc, new Pool(3), db, 'om_r', 'user', f.deps), /还在跑/);
+  await rerun;
   while (f.calls.length < 2) await tick();
   await assert.rejects(rerunMessage(fc, new Pool(3), db, 'om_r', 'user', f.deps), /还在跑/);
   release();
@@ -991,6 +1153,7 @@ test('再跑一次：回原消息再跑一遍、不再判定；还在跑的不�
   assert.equal(f.judged(), 1, '重跑不判定');
   assert.equal(db.recent(1)[0].status, 'done');
   await assert.rejects(rerunMessage(fc, new Pool(3), db, 'om_gone', 'user', f.deps), /取不到/);
+  assert.ok(!resending.has('om_gone'));
 });
 
 test('进程死在半路（没走停机）：下次开库认出卡片还挂着的作业，启动时把卡片补成「已中断」', async () => {
@@ -1037,6 +1200,12 @@ test('卡片收尾那帧没改上：不算成功，记下原因，结论留着�
   await investigate(testCfg('oc_send'), new Pool(3), db, msg({ message_id: 'om_send2', chat_id: 'oc_send' }), f.deps);
   const r2 = db.get('om_send2')!;
   assert.deepEqual([r2.status, r2.sendError, r2.answer], ['failed', '没权限', '结论在这']);
+  assert.equal(r2.posted, false);
+  assert.ok(!snapshot().find((j) => j.id === 'om_send2')?.posted);
+  f.deps.runAgent = async () => ({ text: '部分结果', ok: false, error: '模型超时' });
+  await investigate(testCfg('oc_send'), new Pool(1), db, msg({ message_id: 'om_send3', chat_id: 'oc_send' }), f.deps);
+  const r3 = db.get('om_send3')!;
+  assert.deepEqual([r3.error, r3.sendError, r3.answer], ['agent 非正常结束：模型超时', '没权限', '部分结果']);
 });
 
 test('停机：在跑的作业被掐掉，卡片收成「已中断」；重跑那次被掐也不多发空卡', async () => {

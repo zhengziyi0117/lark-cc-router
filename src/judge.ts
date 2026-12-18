@@ -275,17 +275,22 @@ export async function pingDecisionApi(target: { apiKey: string; baseUrl?: string
   }
 }
 
+function judgeSignal(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(30_000);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
 /**
  * 调一次 Google Gemini Decisions API 多维判定（单次请求并发评估 4 题，0 output tokens）。失败一律抛 —— 调用方决定回退。
  * 传了 criteria（比如定时任务「要不要发」）就只问那一道单选，注入 / 查代码 / 紧急度是判消息才要的
  */
-export async function callDecisionApi(prompt: string, input: string, target: { apiKey: string; baseUrl?: string; model?: string }, criteria?: Criteria): Promise<Verdict> {
+export async function callDecisionApi(prompt: string, input: string, target: { apiKey: string; baseUrl?: string; model?: string }, criteria?: Criteria, signal?: AbortSignal): Promise<Verdict> {
   const base = (target.baseUrl || DECISION_API_BASE).replace(/\/+$/, '');
   const model = target.model || DECISION_API_MODEL;
   const r = await fetch(`${base}/v1beta/decisions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': target.apiKey },
-    signal: AbortSignal.timeout(30_000),
+    signal: judgeSignal(signal),
     body: JSON.stringify({
       model,
       input,
@@ -319,12 +324,12 @@ export async function callDecisionApi(prompt: string, input: string, target: { a
 }
 
 /** 直接调一次模型拿正文（Anthropic Messages 或 OpenAI 兼容的 chat/completions）。网络 / 状态码不对一律抛 */
-async function complete(model: string, system: string, input: string, gw?: Gw): Promise<string> {
+async function complete(model: string, system: string, input: string, gw?: Gw, signal?: AbortSignal): Promise<string> {
   if (gw?.format === 'openai') {
     const r = await fetch(`${gw.baseUrl.replace(/\/$/, '')}/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(gw.token && { authorization: `Bearer ${gw.token}` }) },
-      signal: AbortSignal.timeout(30_000),
+      signal: judgeSignal(signal),
       body: JSON.stringify({ model, max_tokens: 1024, temperature: 0, messages: [{ role: 'system', content: system }, { role: 'user', content: input }] }),
     });
     const j: any = await r.json().catch(() => ({}));
@@ -335,7 +340,7 @@ async function complete(model: string, system: string, input: string, gw?: Gw): 
   const r = await fetch(`${base}/v1/messages`, {
     method: 'POST',
     headers,
-    signal: AbortSignal.timeout(30_000),
+    signal: judgeSignal(signal),
     body: JSON.stringify({
       model,
       // 留够余量：有的网关模型会先吐一段 thinking 再给正文
@@ -351,10 +356,10 @@ async function complete(model: string, system: string, input: string, gw?: Gw): 
 }
 
 /** 调一次判定。网络 / 解析失败一律抛 —— 调用方决定怎么兜底。传了 criteria 就把选项写进系统提示词，只认这几个 */
-export async function callJudge(model: string, prompt: string, input: string, gw?: Gw, criteria?: Criteria): Promise<Verdict> {
+export async function callJudge(model: string, prompt: string, input: string, gw?: Gw, criteria?: Criteria, signal?: AbortSignal): Promise<Verdict> {
   const keys = criteria ? Object.keys(criteria) : DECISIONS;
   const options = criteria ? `\n\n选项：\n${Object.entries(criteria).map(([k, v]) => `- ${k}：${v}`).join('\n')}` : '';
-  const text = await complete(model, `${prompt.trim()}${options}\n\n${format(keys)}`, input, gw);
+  const text = await complete(model, `${prompt.trim()}${options}\n\n${format(keys)}`, input, gw, signal);
   const v = parseVerdict(text);
   if (!v || !keys.includes(v.decision)) throw new Error(`判定结果认不出来: ${text.slice(0, 200)}`);
   return v;

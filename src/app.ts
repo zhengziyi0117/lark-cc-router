@@ -104,7 +104,7 @@ export async function start(o: { strict?: boolean; port?: number } = {}): Promis
   let botSync: Promise<void> = Promise.resolve();
   const syncBot = (restart = false) => {
     botSync = botSync.then(async () => {
-      if (cfg.bot.on && !mainApp()) await preflight(cfg);   // 起来的时候还没配应用，后来才配的
+      if (!stopping && cfg.bot.on && !mainApp()) await preflight(cfg);   // 起来的时候还没配应用，后来才配的
       const want = () => new Set(cfg.bot.on && !stopping ? [mainApp(), ...Object.values(cfg.bot.apps ?? {})].filter(Boolean) : []);
       for (const [app, stop] of stopBots) if (restart || !want().has(app)) { stop(); stopBots.delete(app); }
       for (const app of want()) {
@@ -115,6 +115,13 @@ export async function start(o: { strict?: boolean; port?: number } = {}): Promis
     }).catch((e: any) => log(`@机器人 开关失败: ${e.message}`));
   };
   const offConfig = subscribe((m) => {
+    if (m.type === 'job') {
+      const j = m.job;
+      if (j.mode && j.endedAt && j.trace && (!j.test || j.cron)) {
+        try { dbs[j.mode].setTrace(j.id, j.trace, j.profile); }
+        catch (e: any) { log('保存作业轨迹失败: ' + e.message); }
+      }
+    }
     if (m.type !== 'config') return;
     // 代理改了（或者「跟系统代理」时系统那边换了）：之后起的进程直接用上；@机器人 的长连接是早就起好的，按新代理重连
     const p = proxy(), changed = p.key !== proxyNow.key;
@@ -158,6 +165,8 @@ export async function start(o: { strict?: boolean; port?: number } = {}): Promis
     const min = Math.floor(Date.now() / 60_000);
     if (min === lastMin || stopping) return;
     lastMin = min;
+    // 启动时飞书暂不可用，尚未建立连接的应用也要再试。
+    if (cfg.bot.on && [mainApp(), ...Object.values(cfg.bot.apps ?? {})].some((app) => !stopBots.has(app))) syncBot();
     const at = new Date(min * 60_000);
     for (const s of cfg.schedules) {
       try {

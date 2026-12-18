@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { bin, killTree } from './bins.ts';
+import { Pool } from './store.ts';
 
 const exec = promisify(execFile);
 
@@ -97,10 +98,14 @@ export class LarkError extends Error {
 /** 所有飞书调用都走 lark-cli，用 execFile 传数组参数 —— 不经 shell，省掉一整类转义问题 */
 async function cli(args: string[]): Promise<any> {
   let stdout: string;
+  const timeout = args.includes('--page-all') ? 90_000 : 30_000;
   try {
-    ({ stdout } = await exec(bin('lark-cli'), args, { maxBuffer: 64 * 1024 * 1024, windowsHide: true }));
+    ({ stdout } = await exec(bin('lark-cli'), args, { timeout, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, windowsHide: true }));
   } catch (e: any) {
-    throw new LarkError(`lark-cli ${args[0]} ${args[1] ?? ''} 执行失败: ${e.message}`);
+    const command = `lark-cli ${args[0]} ${args[1] ?? ''}`;
+    if (e.killed) throw new LarkError(`${command} 执行超时（${timeout / 1000} 秒）`);
+    // execFile 的 message 包含完整参数，可能带着要回给同事的卡片正文。
+    throw new LarkError(`${command} 执行失败: ${e.stderr?.trim() || e.code || e.signal || '未知错误'}`);
   }
   let r: any;
   try {
@@ -183,6 +188,8 @@ export async function getMessage(messageId: string, as: As = 'user'): Promise<Me
   return r.data?.messages?.[0];
 }
 
+const chatInfo = (chatId: string, as: As) => cli(['api', 'GET', `/open-apis/im/v1/chats/${chatId}`, ...ident(as)]);
+
 /**
  * 「再跑一次」用：按 id 把原消息取回来，补上 mget 不给的两样 —— 群还是单聊（单聊回复不开话题），
  * 引用了谁（私聊追问靠它接回上次的 session，见 pipeline 的 anchorOf）
@@ -191,7 +198,7 @@ export async function fetchMessage(messageId: string, as: As): Promise<Message |
   const m = await getMessage(messageId, as);
   if (!m) return undefined;
   const [chat, raw] = await Promise.all([
-    cli(['api', 'GET', `/open-apis/im/v1/chats/${m.chat_id}`, ...ident(as)]),
+    chatInfo(m.chat_id, as),
     cli(['api', 'GET', `/open-apis/im/v1/messages/${messageId}`, ...ident(as)]),
   ]);
   return { ...m, chat_type: chat.data?.chat_mode === 'p2p' ? 'p2p' : 'group', reply_to: raw.data?.items?.[0]?.parent_id || undefined };
@@ -241,17 +248,51 @@ export async function listChats(): Promise<Chat[]> {
   }));
 }
 
-/** 每个群的最后一条消息时间。一个群一次 CLI 调用（~1s），所以只问前几个 + 全并发，失败就留空 */
+/** 会话补查和活跃时间合计最多四个 CLI，给消息收发留出余量。 */
+const chatConcurrency = 4;
+const activityPool = new Pool(chatConcurrency);
+
+// 本人也可能是提问人。私聊详情不带名字时，只认成员中除本人以外的那一位。
+async function privatePeerName(chatId: string, me: string): Promise<string | undefined> {
+  if (!me) return;
+  const { data } = await cli(['im', '+chat-members-list', '--chat-id', chatId, '--as', 'user']);
+  const members = [...(data.users ?? []), ...(data.bots ?? [])];
+  if (members.length !== 2 || !members.some((m) => m.member_id === me)) return;
+  return members.find((m) => m.member_id !== me)?.name;
+}
+
+export async function lookupChat(chatId: string, me: string, bot?: As, botWho?: string): Promise<Chat | undefined> {
+  const identities: As[] = bot ? ['user', bot] : ['user'];
+  await activityPool.acquire();
+  try {
+    for (const as of identities) {
+      const c = await chatInfo(chatId, as).then((r) => r.data).catch(() => undefined);
+      // chat_type=private 是私有群。只有 chat_mode=p2p 才能认成私聊。
+      if (c?.chat_mode === 'p2p') {
+        const name = c.name || (as === 'user' ? await privatePeerName(chatId, me).catch(() => undefined) : botWho);
+        return { chatId, name: name && name !== '?' ? name : '私聊 …' + chatId.slice(-4), mode: 'p2p' };
+      }
+      if ((c?.chat_mode === 'group' || c?.chat_mode === 'topic') && c.name) {
+        return { chatId, name: c.name, mode: 'group' };
+      }
+    }
+  } finally { activityPool.release(); }
+}
+
 export async function chatActivity(chatIds: string[]): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  await Promise.all(
-    chatIds.map(async (id) => {
+  // 每次只排一轮，后来的会话补查不用等全部 24 个时间都查完。
+  const pending = chatIds.values();
+  await Promise.all(Array.from({ length: Math.min(chatConcurrency, chatIds.length) }, async () => {
+    for (const id of pending) {
+      await activityPool.acquire();
       try {
         const t = await lastMessageAt(id);
         if (t) out[id] = t;
       } catch { /* 拿不到就不显示时间，不影响勾选 */ }
-    }),
-  );
+      finally { activityPool.release(); }
+    }
+  }));
   return out;
 }
 
@@ -369,6 +410,17 @@ export async function botChats(app: string): Promise<string[]> {
   return (r.data?.chats ?? []).map((c: any) => c.chat_id);
 }
 
+interface BotConnection {
+  app: string;
+  state: 'connecting' | 'connected' | 'reconnecting' | 'error';
+  since: number;
+  retryAt?: number;
+  lastEventAt?: number;
+  error?: string;
+}
+const connections = new Map<string, BotConnection>();
+export const botConnections = () => [...connections.values()].map((s) => ({ ...s }));
+
 /**
  * 长连接收事件：`lark-cli event consume <key> --as bot`，stdout 一行一个 JSON。一个应用一条，互不影响。
  *
@@ -382,32 +434,57 @@ export function consume(key: string, app: string, onEvent: (e: any) => void, log
   let child: ChildProcess | null = null;
   let stopped = false;
   let wait = 5_000;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const status: BotConnection = { app, state: 'connecting', since: Date.now() };
+  connections.set(app, status);
+  const change = (state: BotConnection['state'], error?: string) => {
+    if (status.state !== state) status.since = Date.now();
+    status.state = state;
+    status.error = error;
+  };
   const start = () => {
     const t0 = Date.now();
+    delete status.retryAt;
+    change('connecting');
     const c = spawn(bin('lark-cli'), ['event', 'consume', key, ...ident(botAs(app))], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     child = c;
     createInterface({ input: c.stdout! }).on('line', (l) => {
-      if (!l.trim()) return;
+      if (stopped || !l.trim()) return;
       let e: any;
       try { e = JSON.parse(l); } catch { return log(`[${key}] 不是 JSON: ${l.slice(0, 120)}`); }
+      status.lastEventAt = Date.now();
+      change('connected');
       onEvent(e);
     });
     // 只留要紧的：连上 / 断开 / 出错。每条事件那几行不打
     createInterface({ input: c.stderr! }).on('line', (l) => {
+      if (/error|fail|blocked|denied|not subscribed|not ready/i.test(l)) change('error', '飞书订阅异常，详情见日志');
+      else if (/\bready\b/i.test(l)) change('connected');
       if (/ready|exited|error|fail|blocked|denied|not subscribed|hint/i.test(l)) log(`[${key}] ${l.replace(/^\[\w+\]\s*/, '')}`);
     });
-    c.on('error', (e) => log(`[${key}] 起不来: ${e.message}`));
-    c.on('exit', (code) => {
+    c.on('error', (e) => {
+      change('error', '无法启动 lark-cli');
+      log(`[${key}] 起不来: ${e.message}`);
+    });
+    // 启动失败时没有 exit，close 同时覆盖启动失败和运行中断开的重连。
+    c.on('close', (code) => {
       child = null;
       if (stopped) return;
       if (Date.now() - t0 > 60_000) wait = 5_000;
+      change('reconnecting', status.error || `飞书订阅断开（exit ${code}）`);
+      status.retryAt = Date.now() + wait;
       log(`[${key}] 断了（exit ${code}），${wait / 1000}s 后重连`);
-      setTimeout(() => { if (!stopped) start(); }, wait);
+      retry = setTimeout(start, wait);
       wait = Math.min(wait * 2, 300_000);
     });
   };
   start();
-  return () => { stopped = true; if (child) killTree(child); };
+  return () => {
+    stopped = true;
+    clearTimeout(retry);
+    if (connections.get(app) === status) connections.delete(app);
+    if (child) killTree(child);
+  };
 }
 
 /**

@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAgent, readTranscript, CONTINUE, Usage, type AgentEvent } from './agent.ts';
-import { codexConnection, codexSettings, disconnectCodex, updateCodexSettings, type Steer } from './codex.ts';
+import { codexConnection, codexSettings, codexStatus, disconnectCodex, readCodexTranscript, updateCodexSettings, type Steer } from './codex.ts';
 
 test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 }, async (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'lcr-codex-')));
@@ -39,6 +39,20 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
         return reply({ data: [{ model: p.cursor ? 'second' : 'm', displayName: '模型', isDefault: !p.cursor, defaultReasoningEffort: 'medium',
           supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] }], nextCursor: p.cursor ? null : 'page2' });
       case 'config/batchWrite': case 'config/value/write': return reply({ status: 'ok' });
+      case 'thread/turns/list':
+        assert.deepEqual([threadId, p.sortDirection, p.itemsView], ['paged', 'asc', 'full']);
+        return reply({ data: [{ items: [{ type: 'userMessage', content: [{ type: 'text', text: p.cursor || '第一问' }] }] }], nextCursor: p.cursor ? null : '第二问' });
+      case 'thread/read':
+        if (threadId === 'paged') return reply({ thread: { id: threadId, cwd: dir, turns: [], historyMode: 'paginated' } });
+        return reply({ thread: { id: threadId === 'other' ? 'wrong' : threadId, cwd: dir, turns: [
+          { startedAt: 100, items: [
+            { type: 'userMessage', content: [{ type: 'text', text: '查一下' }, { type: 'image', url: '不传给页面' }] },
+            { type: 'reasoning', summary: ['先查'], content: ['不传给页面'] },
+            { type: 'commandExecution', id: 'c', command: 'pwd', aggregatedOutput: 'x'.repeat(30_000), exitCode: 1, startedAtMs: 100010, completedAtMs: 100050 },
+            { type: 'agentMessage', id: 'a', text: '结论' },
+          ] },
+          { startedAt: 110, items: [{ type: 'userMessage', content: [{ type: 'text', text: '再问' }] }] },
+        ] } });
       case 'thread/start': case 'thread/resume': return reply({ thread: { id: threadId }, model: 'router-model' });
       case 'turn/start':
         if (p.input[0].text === 'crash') return socket.terminate();
@@ -66,6 +80,9 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
   const codex = { sandbox: 'read-only' as const, approval: 'never' as const, model: 'router-model', effort: 'high', tier: 'priority', images: ['/a b.png'] };
   const o = { project: dir, systemPrompt: '模板要求\n"引用"', prompt: '查一下', claudeArgs: [], codex };
   const events: AgentEvent[] = [];
+  assert.equal(codexStatus().state, 'idle');
+  assert.equal(await readCodexTranscript('codex:../nope'), undefined);
+  assert.equal(messages.length, 0, '查状态和无效会话不连代理');
   const partial = Promise.withResolvers<void>();
   const ready = Promise.withResolvers<Steer>();
   const otherReady = Promise.withResolvers<Steer>();
@@ -76,6 +93,9 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
   } });
   const b = runAgent({ ...o, codex: { ...codex, sandbox: 'danger-full-access' }, signal: ac.signal, onSteerReady: otherReady.resolve });
   await Promise.all([partial.promise, otherReady.promise]);
+  assert.equal(codexStatus().state, 'connected');
+  assert.equal(await readCodexTranscript(events.find(e => e.kind === 'init')!.sessionId), undefined, '运行中只看实时事件');
+  assert.ok(!messages.some(m => m.method === 'thread/read'));
   ac.abort();
   assert.equal((await b).ok, false);
   const steer = await ready.promise;
@@ -88,6 +108,21 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
   events.forEach(e => usage.add(e));
   assert.deepEqual([usage.ctx, usage.out], [6000, 150], '上下文取最后一次调模型的，输出只算这一轮');
   assert.deepEqual(events[3], { kind: 'result', id: 'cmd', text: '/project', isError: false });
+  const before = messages.length;
+  const tx = await readCodexTranscript(result.sessionId!, dir);
+  assert.deepEqual(messages.slice(before).map(({ method, params }) => ({ method, params })), [
+    { method: 'thread/read', params: { threadId: result.sessionId.slice(6), includeTurns: true } },
+  ], '取历史不调用 resume/start/subscribe');
+  assert.deepEqual(tx?.turns.map(({ prompt, t }) => [prompt, t]), [['查一下', 100000], ['再问', 110000]]);
+  assert.deepEqual(tx?.turns[0].events, [
+    { kind: 'thinking', text: '先查', t: 100000 },
+    { kind: 'tool', name: 'Shell', id: 'c', input: 'pwd', t: 100010 },
+    { kind: 'result', id: 'c', text: 'x'.repeat(20000), isError: true, t: 100050 },
+    { kind: 'text', itemId: 'a', text: '结论', t: 100000 },
+  ]);
+  assert.equal(await readCodexTranscript('codex:s1', '/different-project'), undefined);
+  assert.equal(await readCodexTranscript('codex:other', dir), undefined);
+  assert.deepEqual((await readCodexTranscript('codex:paged', dir))?.turns.map(x => x.prompt), ['第一问', '第二问']);
   assert.equal(await steer('太迟了', []), false);
   const resume = { ...codex, sandbox: 'workspace-write' as const, approval: 'on-request' as const, resume: result.sessionId.slice(6) };
   assert.equal((await runAgent({ ...o, prompt: 'crash', codex: resume })).ok, false);
@@ -255,6 +290,9 @@ test('套接字不可用时只运行连接代理，不拉起服务', { skip: pro
   t.after(() => { disconnectCodex(); for (const [k, v] of Object.entries(prev)) if (v === undefined) delete process.env[k]; else process.env[k] = v; });
   writeFileSync(cli, `#!/usr/bin/env node\nrequire('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2))+'\\n');process.exit(1);\n`, { mode: 0o755 });
   await assert.rejects(codexSettings(), /无法连接已有 Codex App Server/);
+  assert.equal(codexStatus().state, 'error');
+  disconnectCodex();
+  assert.equal(codexStatus().state, 'idle');
   assert.deepEqual(JSON.parse(readFileSync(log, 'utf8')), ['app-server', 'proxy', '--sock', join(dir, 'absent.sock')]);
 });
 

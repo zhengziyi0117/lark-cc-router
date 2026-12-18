@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DecisionMeta } from './judge.ts';
+import type { JobProfile, Trace } from './bus.ts';
 
 export interface Handled {
   msgId: string;
@@ -30,7 +31,40 @@ export interface Handled {
   oncall?: boolean;
   /** 哪个机器人接的（appId）。只有 bot.db 有；只有一个机器人那会儿的老记录是空的 = 主应用的 */
   bot?: string;
+  profile?: JobProfile;
+  trace?: Trace;
+  posted?: boolean;
 }
+
+export interface HistoryFilter {
+  from: number;
+  to: number;
+  sessionRange?: { from: number; to: number };
+  chat?: string;
+  template?: string;
+  kind?: string;
+  schedule?: string;
+}
+
+type HistoryRow = Handled & {
+  summary?: { jobs: number; status: Handled['status']; undelivered: boolean; output: number };
+};
+
+const templateName = "coalesce(json_extract(profile, '$.template'), '')";
+const scheduled = "msg_id GLOB 'cron-*'";
+
+// 先在整个统计区间内合并，再按首问筛日期和模板。明细保留首问原文，末次状态单独返回。
+const sessionJoin = `JOIN (
+  SELECT rowid AS first_id, row_number() OVER w AS turn, count(*) OVER w AS jobs,
+    last_value(status) OVER w AS last_status, last_value(send_error IS NOT NULL) OVER w AS undelivered,
+    sum(coalesce(out_tokens, 0)) OVER w AS output
+  FROM handled WHERE started_at >= ? AND started_at < ?
+  WINDOW w AS (
+    PARTITION BY chat_id, CASE WHEN ${scheduled} OR coalesce(session_id, '') = ''
+      THEN 'm:' || msg_id ELSE 's:' || session_id END
+    ORDER BY started_at, rowid ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+  )
+) s ON s.first_id = h.rowid AND s.turn = 1`;
 
 /**
  * 处理过的消息的落盘记录。两个用处：
@@ -83,7 +117,7 @@ export class Db {
     // 老库没有这几列。sqlite 没有 ADD COLUMN IF NOT EXISTS，只能先看一眼
     const cols = new Set((this.db.prepare(`PRAGMA table_info(handled)`).all() as any[]).map((c) => c.name));
     // card_msg / card_entity：发出去的卡片（消息 id；机器人的流式卡片还有卡片实体 id），死在半路时启动后靠它补收尾
-    for (const c of ['session_id', 'reason', 'card_msg', 'card_entity', 'send_error', 'judge_meta', 'bot']) if (!cols.has(c)) this.db.exec(`ALTER TABLE handled ADD COLUMN ${c} TEXT`);
+    for (const c of ['session_id', 'reason', 'card_msg', 'card_entity', 'send_error', 'judge_meta', 'bot', 'profile', 'trace']) if (!cols.has(c)) this.db.exec(`ALTER TABLE handled ADD COLUMN ${c} TEXT`);
     for (const c of ['ctx_tokens', 'out_tokens', 'seen_at', 'oncall']) if (!cols.has(c)) this.db.exec(`ALTER TABLE handled ADD COLUMN ${c} INTEGER`);
     // 老版本 session 只在跑完时落库，进程死在半路的作业没有 —— 卡片发出去过的，从锚点表找回来（web UI 接着问要靠它）
     this.db.exec(`UPDATE handled SET session_id = (SELECT session_id FROM threads WHERE thread_id = handled.card_msg)
@@ -96,10 +130,13 @@ export class Db {
   }
 
   /** 认领这条消息。第一次见到返回 true，处理过返回 false —— false 就别再回一遍了 */
-  claim(m: Pick<Handled, 'msgId' | 'chatId' | 'who' | 'q' | 'oncall' | 'bot'>): boolean {
+  claim(m: Pick<Handled, 'msgId' | 'chatId' | 'who' | 'q' | 'oncall' | 'bot' | 'profile'>, rerun = false): boolean {
+    // 重跑只替换已收尾的记录。检查和替换放在一条语句里，避免并发认领或中途退出丢掉旧记录。
     const r = this.db
-      .prepare(`INSERT OR IGNORE INTO handled (msg_id, chat_id, who, q, status, started_at, oncall, bot) VALUES (?,?,?,?,?,?,?,?)`)
-      .run(m.msgId, m.chatId, m.who, m.q, 'running', Date.now(), m.oncall ? 1 : null, m.bot || null);
+      .prepare(`INSERT OR REPLACE INTO handled (msg_id, chat_id, who, q, status, started_at, oncall, bot, profile)
+                SELECT ?,?,?,?,'running',?,?,?,?
+                WHERE NOT EXISTS (SELECT 1 FROM handled WHERE msg_id = ? AND (? = 0 OR status = 'running'))`)
+      .run(m.msgId, m.chatId, m.who, m.q, Date.now(), m.oncall ? 1 : null, m.bot || null, m.profile ? JSON.stringify(m.profile) : null, m.msgId, +rerun);
     return r.changes === 1;
   }
 
@@ -125,9 +162,8 @@ export class Db {
       .map((r) => ({ msgId: r.msg_id, q: r.q, session: r.session_id, need: !!r.need }));
   }
 
-  /** 「再跑一次」：忘掉处理过这条，好让它重新认领。话题 → session 的映射在另一张表，不动，重跑照样接得上 */
-  forget(msgId: string): void {
-    this.db.prepare(`DELETE FROM handled WHERE msg_id = ?`).run(msgId);
+  setTrace(msgId: string, trace: Trace, profile?: JobProfile): void {
+    this.db.prepare('UPDATE handled SET trace = ?, profile = coalesce(?, profile) WHERE msg_id = ?').run(JSON.stringify(trace), profile ? JSON.stringify(profile) : null, msgId);
   }
 
   settle(msgId: string, status: Handled['status'], answer?: string, error?: string, session?: string, sendError?: string): void {
@@ -136,13 +172,25 @@ export class Db {
       .run(status, answer ?? null, error ?? null, Date.now(), session ?? null, sendError ?? null, msgId);
   }
 
-  /** 「重发到飞书」发出去了：这才算成功，新卡片记成它的卡片 */
-  delivered(msgId: string, card: string): void {
-    this.db.prepare(`UPDATE handled SET status = 'done', error = NULL, send_error = NULL, card_msg = ?, card_entity = NULL WHERE msg_id = ?`).run(card, msgId);
+  /** 补发只消除投递错误。模型中断的作业仍然是失败。 */
+  delivered(msgId: string, card: string, error?: string): void {
+    this.db.prepare(`UPDATE handled SET status = ?, error = ?, send_error = NULL, card_msg = ?, card_entity = NULL WHERE msg_id = ?`)
+      .run(error ? 'failed' : 'done', error ?? null, card, msgId);
   }
 
   get(msgId: string): Handled | undefined {
     return this.rows(`SELECT * FROM handled WHERE msg_id = ?`, msgId)[0];
+  }
+
+  /** 补查会话优先用最近一条真实消息的身份。定时任务的 who 是任务名，不能拿来当联系人。 */
+  chatSources(ids: string[]) {
+    const rows = this.db.prepare(`SELECT chat_id, bot, who FROM (
+      SELECT chat_id, bot, CASE WHEN ${scheduled} THEN NULL ELSE who END AS who,
+        row_number() OVER (PARTITION BY chat_id ORDER BY ${scheduled}, started_at DESC, rowid DESC) AS n
+      FROM handled WHERE chat_id IN (${ids.map(() => '?').join(',')})
+    ) WHERE n = 1`)
+      .all(...ids) as { chat_id: string; bot: string | null; who: string | null }[];
+    return new Map(rows.map((r) => [r.chat_id, r]));
   }
 
   /** 判定的结论 + 理由（及 Decisions API 结构化多维结果）。判完就写，不等跑完 */
@@ -209,8 +257,41 @@ export class Db {
     return this.rows(`SELECT * FROM handled ORDER BY started_at DESC, rowid DESC LIMIT ?`, limit);
   }
 
-  private rows(sql: string, ...args: (string | number)[]): Handled[] {
+  firstYear(): number | undefined {
+    const row = this.db.prepare('SELECT min(started_at) AS at FROM handled').get();
+    if (typeof row?.at === 'number') return new Date(row.at).getFullYear();
+  }
+
+  /** 两个入口分别在本机时区聚合，统计响应不含问题、回答、路径或凭证。 */
+  activity(from: number, to: number, bySession = false) {
+    const source = bySession
+      ? `SELECT started_at, chat_id, msg_id, profile, jobs, last_status AS status, undelivered, output FROM handled h ${sessionJoin}`
+      : `SELECT started_at, chat_id, msg_id, profile, 1 AS jobs, status, send_error IS NOT NULL AS undelivered,
+          coalesce(out_tokens, 0) AS output FROM handled WHERE started_at >= ? AND started_at < ?`;
+    return this.db.prepare(`SELECT date(started_at / 1000, 'unixepoch', 'localtime') AS day,
+      chat_id AS chat, ${templateName} AS template, ${scheduled} AS cron, count(*) AS total, sum(jobs) AS jobs,
+      sum(status = 'done') AS done, sum(status = 'skipped') AS skipped, sum(status = 'failed') AS failed,
+      sum(status = 'running') AS running, sum(undelivered) AS undelivered, sum(output) AS output, sum(output > 0) AS measured
+      FROM (${source})
+      GROUP BY day, chat, template, cron`).all(from, to);
+  }
+
+  history(f: HistoryFilter, limit: number, offset = 0): HistoryRow[] {
+    const parts = ['started_at >= ?', 'started_at < ?'];
+    const args: (string | number)[] = [f.from, f.to];
+    if (f.sessionRange) args.unshift(f.sessionRange.from, f.sessionRange.to);
+    if (f.chat !== undefined) { parts.push('chat_id = ?'); args.push(f.chat); }
+    if (f.template !== undefined) { parts.push(templateName + ' = ?'); args.push(f.template); }
+    if (f.kind === 'cron' || f.schedule !== undefined) parts.push(scheduled);
+    if (f.kind === 'message') parts.push('NOT (' + scheduled + ')');
+    if (f.schedule !== undefined) { parts.push('who = ?'); args.push(f.schedule); }
+    return this.rows(`SELECT * FROM handled h ${f.sessionRange ? sessionJoin : ''}
+      WHERE ${parts.join(' AND ')} ORDER BY started_at DESC, h.rowid DESC LIMIT ? OFFSET ?`, ...args, limit, offset);
+  }
+
+  private rows(sql: string, ...args: (string | number)[]): HistoryRow[] {
     return (this.db.prepare(sql).all(...args) as any[]).map((r) => ({
+      ...(r.jobs && { summary: { jobs: r.jobs, status: r.last_status, undelivered: !!r.undelivered, output: r.output } }),
       msgId: r.msg_id,
       chatId: r.chat_id,
       who: r.who,
@@ -222,7 +303,10 @@ export class Db {
       endedAt: r.ended_at ?? undefined,
       session: r.session_id ?? undefined,
       reason: r.reason ?? undefined,
-      judgeMeta: parseMeta(r.judge_meta),
+      judgeMeta: parseMeta<DecisionMeta>(r.judge_meta),
+      profile: parseMeta<JobProfile>(r.profile),
+      trace: parseMeta<Trace>(r.trace),
+      posted: r.card_msg ? r.status !== 'skipped' : r.profile ? false : undefined,
       sendError: r.send_error ?? undefined,
       ctx: r.ctx_tokens ?? undefined,
       out: r.out_tokens ?? undefined,
@@ -237,7 +321,7 @@ export class Db {
   }
 }
 
-function parseMeta(raw: unknown): DecisionMeta | undefined {
+function parseMeta<T>(raw: unknown): T | undefined {
   if (typeof raw !== 'string' || !raw) return undefined;
-  try { return JSON.parse(raw) as DecisionMeta; } catch { return undefined; }
+  try { return JSON.parse(raw) as T; } catch { return undefined; }
 }

@@ -5,6 +5,18 @@ import type { DecisionMeta } from './judge.ts';
 /** 带上到达时刻的事件 —— web UI 的时间轴要靠它算「第几秒发生了什么」 */
 export type StampedEvent = AgentEvent & { t: number };
 
+/** 只记录排查所需的配置摘要，不落提示词、命令或凭证。 */
+export interface JobProfile {
+  template: string;
+  agent: string;
+  project: string;
+  model: string;
+  permission: string;
+  apis: string[];
+}
+export type Step = 'received' | 'judging' | 'queued' | 'running' | 'sending' | 'posted' | 'cancelling' | 'finished';
+export type Trace = { step: Step; at: number }[];
+
 /** 一次「群里 @我 → CC 排查」的作业。web UI 看的就是它。 */
 export interface Job {
   id: string; // 群消息 id
@@ -12,6 +24,9 @@ export interface Job {
   who: string;
   q: string;
   project: string;
+  profile?: JobProfile;
+  trace?: Trace;
+  replyTo?: string;
   status: 'running' | 'done' | 'skipped' | 'failed';
   answer?: string;
   error?: string;
@@ -61,6 +76,7 @@ const MAX_JOBS = 50;
 const MAX_EVENTS = 400;
 
 const jobs = new Map<string, Job>();
+export const resending = new Set<string>();
 const emitter = new EventEmitter();
 
 /** 订阅作业变更，返回退订函数（每个 SSE 连接一个） */
@@ -82,12 +98,28 @@ export function snapshot(): Job[] {
 }
 
 /** session 接着问的时候一开始就知道（页面按 session 把同一串追问聚在一起），新开的等 init 事件 */
-export function startJob(o: Pick<Job, 'id' | 'chatId' | 'who' | 'q' | 'project' | 'test' | 'mode' | 'session' | 'reply' | 'quiet' | 'cron' | 'oncall' | 'bot'>): Job {
-  const job: Job = { ...o, status: 'running', events: [], startedAt: Date.now() };
+export function startJob(o: Pick<Job, 'id' | 'chatId' | 'who' | 'q' | 'project' | 'test' | 'mode' | 'session' | 'reply' | 'quiet' | 'cron' | 'oncall' | 'bot' | 'profile' | 'replyTo'>): Job {
+  const startedAt = Date.now();
+  const job: Job = { ...o, status: 'running', events: [], startedAt, trace: [{ step: 'received', at: startedAt }] };
+  jobs.delete(job.id);
   jobs.set(job.id, job);
-  while (jobs.size > MAX_JOBS) jobs.delete(jobs.keys().next().value!);
+  trimJobs();
   emitJob(job);
   return job;
+}
+
+function trimJobs(): void {
+  for (const [id, job] of jobs) {
+    if (jobs.size <= MAX_JOBS) break;
+    if (job.status !== 'running' && !resending.has(id)) jobs.delete(id);
+  }
+}
+
+export function advance(id: string, step: Step): void {
+  const job = jobs.get(id);
+  if (!job || job.status !== 'running' || job.trace?.some((x) => x.step === step)) return;
+  job.trace?.push({ step, at: Date.now() });
+  emitJob(job);
 }
 
 export function pushEvent(id: string, ev: AgentEvent): void {
@@ -99,14 +131,25 @@ export function pushEvent(id: string, ev: AgentEvent): void {
   else job.events[previous] = stamped;
   if (job.events.length > MAX_EVENTS) job.events.shift();
   emitter.emit('m', { type: 'ev', id, ev: stamped } satisfies Msg);
-  if (ev.kind === 'init' && job.session !== ev.sessionId) { job.session = ev.sessionId; emitJob(job); }
+  if (ev.kind === 'init') {
+    job.session = ev.sessionId;
+    if (job.profile) job.profile = {
+      ...job.profile, model: ev.model || job.profile.model, permission: ev.permission || job.profile.permission,
+    };
+    emitJob(job);
+  }
 }
 
 export function finishJob(id: string, patch: Partial<Pick<Job, "status" | "answer" | "error" | "sendError" | "posted">>): void {
   const job = jobs.get(id);
   if (!job) return;
-  Object.assign(job, patch, { endedAt: Date.now() });
+  if (job.status === 'running') {
+    job.endedAt = Date.now();
+    job.trace?.push({ step: 'finished', at: job.endedAt });
+  }
+  Object.assign(job, patch);
   emitJob(job);
+  trimJobs();
 }
 
 /** 判定结论出来了（作业还在跑）。web UI 上马上能看到"为什么要回"和多维概率 */
@@ -123,7 +166,7 @@ export function markPosted(id: string): void {
   const job = jobs.get(id);
   if (!job || job.posted) return;
   job.posted = true;
-  emitJob(job);
+  advance(id, 'posted');
 }
 
 /** 失败的看过了：开着的几个页面一起把红色计数减掉 */

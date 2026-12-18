@@ -13,9 +13,22 @@ export class Pool {
     this.max = max;
   }
 
-  async acquire(): Promise<void> {
-    if (this.running < this.max) { this.running++; return; }
-    await new Promise<void>((r) => this.waiters.push(r));
+  /** 排队时取消就直接出队，返回 false 表示没拿名额，不用 release。 */
+  async acquire(signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return false;
+    if (this.running < this.max) { this.running++; return true; }
+    return new Promise<boolean>((resolve) => {
+      const grant = () => {
+        signal?.removeEventListener('abort', cancel);
+        resolve(true);
+      };
+      const cancel = () => {
+        this.waiters.splice(this.waiters.indexOf(grant), 1);
+        resolve(false);
+      };
+      this.waiters.push(grant);
+      signal?.addEventListener('abort', cancel, { once: true });
+    });
   }
 
   /** 名额直接交给排队的（running 不变）；调小过上限、还超着的时候就不交，先降下来 */

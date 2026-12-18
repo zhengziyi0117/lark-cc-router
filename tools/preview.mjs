@@ -19,6 +19,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pageSource } from '../src/page-source.js';
 import { tmpdir } from 'node:os';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -128,7 +129,15 @@ window.__MOCK = ${JSON.stringify({ chats, config, jobs })};
 window.__CARD = ${JSON.stringify(CARD)};
 window.fetch = (u) => {
   const p = String(u);
+  const q = new URL(p, 'http://localhost/').searchParams;
+  const jobs = window.__MOCK.jobs.filter(j => !j.test);
   const body = p.includes('/api/chats') ? { chats: window.__MOCK.chats }
+    : p.includes('/api/health') ? [{name:'Codex',state:'idle'}]
+    : p.includes('/api/stats') ? {unit:q.get('unit'),year:2026,firstYear:2026,first:q.has('year')?'2026-01-01':'2025-10-15', last:'2026-10-14',
+        rows:jobs.map(j=>({day:'2026-10-14',mode:j.mode || 'user', chat:j.chatId, template:'排障', cron:0, total:1, jobs:1,
+          done:0, failed:0, skipped:0, running:0, [j.status]:1, undelivered:0, output:0, measured:0}))}
+    : p.includes('/api/history') ? {jobs:q.get('day')==='2026-10-14' && q.get('kind')!=='cron'
+        ? jobs.filter(j=>(!q.get('mode') || (j.mode || 'user')===q.get('mode')) && (!q.get('chat') || j.chatId===q.get('chat'))):[]}
     : p.includes('/api/activity') ? { activity: Object.fromEntries(window.__MOCK.chats.filter(c => c.lastAt).map(c => [c.chatId, c.lastAt])) }
     : p.includes('/api/card/') ? { card: window.__CARD, status: 'done', live: true, posted: true, events: 9 }
     : { projects: [] };
@@ -141,7 +150,7 @@ window.EventSource = function () {
 </script>
 <script>${readFileSync(join(ROOT, 'node_modules/marked/lib/marked.umd.js'), 'utf8')}</script>`;
 
-let html = readFileSync(join(ROOT, 'src/page.html'), 'utf8');
+let html = pageSource();
 html = html.replace('<script src="/vendor/marked.js"></script>', STUB);
 html = html.replace("const es = new EventSource('/api/events');", 'const es = new EventSource();');
 html = html.replace('</body>', `<script>
@@ -159,6 +168,6 @@ if (location.hash === '#run') openRun();
 mkdirSync(OUT, { recursive: true });
 writeFileSync(join(OUT, 'preview.html'), html);
 // 深色版：把 prefers-color-scheme 的媒体查询掰成 always，好截图看
-writeFileSync(join(OUT, 'dark.html'), html.replace('@media (prefers-color-scheme:dark)', '@media all'));
+writeFileSync(join(OUT, 'dark.html'), html.replaceAll('@media (prefers-color-scheme:dark)', '@media all'));
 console.log(`预览页：${join(OUT, 'preview.html')}`);
 console.log(`深色版：${join(OUT, 'dark.html')}`);

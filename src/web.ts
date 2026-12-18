@@ -4,22 +4,26 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { claudeDir } from './bins.ts';
 import { resolve } from 'node:path';
-import { botAs, botChats, botIdentity, chatActivity, fetchMessage, larkApps, listChats, mainApp, replyCard, sendCard, type Chat } from './lark.ts';
-import { snapshot, subscribe, broadcast, finishJob, markSeen, type Job } from './bus.ts';
-import { CardBuilder, buildCard, type CardStatus } from './card.ts';
+import { botAs, botChats, botIdentity, chatActivity, larkApps, listChats, lookupChat, mainApp, botConnections, type Chat } from './lark.ts';
+import { subscribe, broadcast } from './bus.ts';
+import { json, withHistory, card, see, run, rerun, stop, judge, resend, stats, history } from './web-jobs.ts';
+export { cardForJob, see } from './web-jobs.ts';
+import { readCodexTranscript, codexStatus } from './codex.ts';
+import { acpStatus } from './acp.ts';
+import { pageSource } from './page-source.js';
 import { readTranscript } from './agent.ts';
-import type { Db, Handled } from './db.ts';
-import { canResume, sameThreadProfile, sessionScope, runTest, rerunMessage, judgeFor, stopJob, log, botInfo, inOrder, restingUntil, runSchedule } from './pipeline.ts';
-import { DEFAULT_JUDGE_PROMPT, DECISION_CN, decisionTarget, judgeTargets } from './judge.ts';
+import type { Db } from './db.ts';
+import { log, botInfo, apiHealth, inOrder, restingUntil, runSchedule } from './pipeline.ts';
+import { DEFAULT_JUDGE_PROMPT, decisionTarget, judgeTargets } from './judge.ts';
 import { nextRuns, parseCron } from './cron.ts';
 import { envProxy, maskProxy, systemProxy, type ProxyFound } from './proxy.ts';
 import type { Pool } from './store.ts';
 import { status as setupStatus, route as setupRoute } from './setup/index.ts';
 import { workspaceList } from './setup/workspace.ts';
 import {
-  DEFAULT_SYSTEM_PROMPT, DECISION_API_BASE, DECISION_API_MODEL, PERMISSION_MODES, ROOT, expandProject, loadConfig, publicApi, publicDecisionApi,
+  DEFAULT_SYSTEM_PROMPT, DECISION_API_BASE, DECISION_API_MODEL, PERMISSION_MODES, ROOT, expandProject, reloadConfig, publicApi, publicDecisionApi,
   resolveChat, routingTemplates, sanitizeConfig, sanitizeDecisionApi, sanitizeProxy, sanitizeSchedules, scopeOf, saveConfig, sanitizeApis, argsFor, claudeSettingsFor, apiEnv,
-  isTier, tierEnv, TIERS, type Api, type Config, type DecisionApi, type EditableConfig, type Mode, type ModeName, type Scope,
+  isTier, tierEnv, TIERS, type Api, type Config, type DecisionApi, type EditableConfig, type Mode, type ModeName,
 } from './config.ts';
 
 /** 两个入口各一个库，见 Db */
@@ -34,7 +38,7 @@ const SETUP_PATH = resolve(ROOT, 'src/setup.html');
  */
 export function startWeb(cfg: Config, db: Dbs, pool: Pool): Server {
   const server = createServer((req, res) => {
-    handle(req, res, cfg, db, pool).catch((e: any) => json(res, 500, { error: e.message }));
+    handle(req, res, cfg, db, pool).catch((e: any) => json(res, e instanceof SyntaxError ? 400 : 500, { error: e.message }));
   });
 
   server.on('error', (e: any) => {
@@ -75,12 +79,21 @@ async function handle(req: any, res: ServerResponse, cfg: Config, db: Dbs, pool:
   if (path === '/vendor/marked.js') return void vendor(res);
   if (path === '/api/events') return sse(res, cfg, db);
   if (path === '/api/chats') return void json(res, 200, { chats: await chats() });
+  if (path === '/api/chats/resolve' && post) return resolveChats(await readBody(req), res, cfg, db);
   if (path === '/api/bots') return void json(res, 200, { bots: await bots() });
   if (path === '/api/activity') return void json(res, 200, { activity: await activity() });
   if (path === '/api/projects') return void json(res, 200, { workspaces: workspaceList(), canPick: !!pickFolder, home: homedir() });
   if (path === '/api/pick-folder' && post && pickFolder) return void json(res, 200, { path: await pickFolder() });
   if (path.startsWith('/api/card/')) return void card(url, res, db);
-  if (path === '/api/transcript') return void json(res, 200, readTranscript(url.searchParams.get('session') ?? '') ?? { turns: [] });
+  if (path === '/api/stats') return void stats(url.searchParams, res, db);
+  if (path === '/api/history') return void history(url.searchParams, res, db);
+  if (path === '/api/health') return void json(res, 200, health(cfg, db));
+  if (path === '/api/transcript') {
+    const session = url.searchParams.get('session') ?? '';
+    const cwd = db.user.meta<string>('cwd:' + session) ?? db.bot.meta<string>('cwd:' + session);
+    const transcript = session.startsWith('codex:') ? (cwd && await readCodexTranscript(session, cwd)) : readTranscript(session);
+    return void json(res, 200, transcript || { turns: [] });
+  }
   if (path === '/api/config' && post) return void save(await readBody(req), res, cfg, pool);
   if (path === '/api/chat' && post) return void setChat(await readBody(req), res, cfg, pool);
   if (path === '/api/run' && post) return void run(await readBody(req), res, cfg, pool, db);
@@ -101,7 +114,7 @@ async function handle(req: any, res: ServerResponse, cfg: Config, db: Dbs, pool:
 function page(res: ServerResponse, file = PAGE_PATH): void {
   let html: string;
   try {
-    html = readFileSync(file, 'utf8');
+    html = file === PAGE_PATH ? pageSource() : readFileSync(file, 'utf8');
   } catch (e: any) {
     res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
     return void res.end(`读不到 ${file}: ${e.message}`);
@@ -129,33 +142,83 @@ function vendor(res: ServerResponse): void {
 
 /* ---------- 群 ---------- */
 
-/** 群列表要起 lark-cli —— 缓存住，别让每次刷新页面都去拉一遍 */
-let chatCache: { at: number; list: Chat[] } | null = null;
-async function chats(): Promise<Chat[]> {
-  if (chatCache && Date.now() - chatCache.at < 300_000) return chatCache.list;
-  const list = await listChats();
-  chatCache = { at: Date.now(), list };
-  return list;
+// 多个页面同时打开时，共用同一批请求。失败不缓存，主应用切换后重新查。
+function shared<T>(load: () => Promise<T>, ttl = 300_000) {
+  let cached: { app: string; until: number; result: Promise<T> } | undefined;
+  return () => {
+    const app = mainApp();
+    if (!cached || cached.app !== app || cached.until <= Date.now()) {
+      const result = load();
+      cached = { app, until: Infinity, result };
+      result.then(() => {
+        if (cached?.result === result) cached.until = Date.now() + ttl;
+      }, () => { if (cached?.result === result) cached = undefined; });
+    }
+    return cached.result;
+  };
 }
+const chats = shared(listChats);
+
+// 只补查配置和历史中已知的会话。不同页面共享查询，失败短暂缓存，避免权限不足时反复起 CLI。
+const extraChats = new Map<string, { until: number; result: Promise<Chat | undefined> }>();
+async function resolveChats(body: any, res: ServerResponse, cfg: Config, db: Dbs) {
+  const ids = body?.ids;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 20 || ids.some((id) => typeof id !== 'string' || !/^oc_[\w-]{1,128}$/.test(id))) {
+    return json(res, 400, { error: '每次请传入 1 到 20 个有效会话 ID' });
+  }
+  const unique = [...new Set<string>(ids)];
+  const users = db.user.chatSources(unique), bots = db.bot.chatSources(unique);
+  const found = await Promise.all(unique.map((id) => {
+    const u = users.get(id), b = bots.get(id);
+    const schedules = cfg.schedules.filter((s) => s.chatId === id);
+    const hasBot = bots.has(id) || id in cfg.bot.chats || cfg.bot.apps?.[id] || schedules.some((s) => s.mode === 'bot');
+    if (!hasBot && !u && !(id in cfg.user.chats) && !schedules.length) return;
+    // 老记录没存 appId，沿用当时的主应用，不能用后来给群指定的机器人。
+    const app = b ? b.bot ?? undefined : cfg.bot.apps?.[id];
+    const as = hasBot ? botAs(app) : undefined;
+    const key = [mainApp(), cfg.me, as, id].join(':');
+    const cached = extraChats.get(key);
+    if (cached && cached.until > Date.now()) return cached.result;
+    const entry = { until: Infinity, result: lookupChat(id, cfg.me, as, b?.who ?? undefined) };
+    extraChats.set(key, entry);
+    entry.result.then((chat) => { entry.until = Date.now() + (chat ? 300_000 : 30_000); },
+      () => { if (extraChats.get(key) === entry) extraChats.delete(key); });
+    if (extraChats.size > 512) extraChats.delete(extraChats.keys().next().value!);
+    return entry.result;
+  }));
+  json(res, 200, { chats: found.filter(Boolean) });
+}
+
+// 每个会话要调一次 CLI，只查最近的 24 个，chatActivity 最多并发 4 个。
+const activity = shared(async () => chatActivity((await chats()).slice(0, 24).map((c) => c.chatId)));
 
 /** 配了的机器人，主应用的在前。页面打开时拉一次，不缓存：在终端里刚加的，刷新就有。认不出来的（没开机器人能力）不列 */
-async function bots(): Promise<{ app: string; name: string }[]> {
+const bots = shared(async () => {
   const list = await Promise.all((await larkApps()).map((a) => botIdentity(a.appId).catch((e: any) => void log(`认不出机器人 ${a.name}: ${e.message}`))));
   return list.filter((b) => !!b).map((b) => ({ app: b.app, name: b.name })).sort((a, b) => Number(b.app === mainApp()) - Number(a.app === mainApp()));
-}
+}, 0);
 
-/**
- * "最近有回话"的具体时间。接口不返回，只能一个群查一次（~1s），所以：
- * 只问最近活跃的前 24 个（够覆盖你真正会勾的群），全并发，结果缓存。
- * ponytail: 想给全部群都标上时间，就得翻页 + 分批并发，先看这 24 个够不够用
- */
-const ACTIVITY_N = 24;
-let actCache: { at: number; map: Record<string, string> } | null = null;
-async function activity(): Promise<Record<string, string>> {
-  if (actCache && Date.now() - actCache.at < 300_000) return actCache.map;
-  const map = await chatActivity((await chats()).slice(0, ACTIVITY_N).map((c) => c.chatId));
-  actCache = { at: Date.now(), map };
-  return map;
+// 只读进程中已有的状态，不探测、不启动执行器，也不传命令行。
+function health(cfg: Config, db: Dbs) {
+  const consumers = botConnections(), agents = acpStatus();
+  return [
+    { name: '飞书 · @我', state: !cfg.user.on ? 'off' : cfg.me ? 'enabled' : 'waiting',
+      lastPoll: cfg.user.on ? db.user.cursor() : undefined, error: cfg.user.on && !cfg.me ? '等待登录' : undefined },
+    ...(!cfg.bot.on ? [{ name: '飞书 · @机器人', state: 'off' }] : []),
+    ...[...new Set(cfg.bot.on ? [mainApp(), ...Object.values(cfg.bot.apps ?? {})] : [])].map((app) => ({
+      name: '飞书 · ' + (botInfo().find((x) => x.app === app)?.name || app || '主应用'),
+      ...(consumers.find((x) => x.app === app) ?? { state: 'waiting', error: '等待识别机器人，未连接时每分钟重试' }),
+    })),
+    { name: 'Codex', ...codexStatus() },
+    ...Object.entries(cfg.acp ?? {}).map(([name, cmd]) => {
+      const a = agents.find((x) => x.command === cmd);
+      return { name: 'ACP · ' + name, state: a?.state ?? 'idle', since: a?.since, mode: a?.mode, error: a?.error };
+    }),
+    ...(cfg.apis.length ? cfg.apis : [{ name: '' }]).map(({ name }) => {
+      const h = apiHealth(name);
+      return { name: 'Claude · ' + (name || '本机默认'), state: h ? (h.ok ? 'ok' : 'error') : 'idle', since: h?.at, error: h?.note, retryAt: h?.restingUntil };
+    }),
+  ];
 }
 
 /**
@@ -204,63 +267,6 @@ function sse(res: ServerResponse, cfg: Config, db: Dbs): void {
   send({ type: 'snapshot', jobs: withHistory(db) });
   send({ type: 'config', config: editorConfig(cfg) });
   res.on('close', off);
-}
-
-/**
- * 内存里的实时作业 + 落盘的历史。重启后逐条事件没了，页面按 session 去 /api/transcript 找回来。
- * ponytail: 快照把每个作业的事件也带上（最多 50×400 条），历史每个库 500 条（实测 400 条约 0.5MB），本机跑无所谓；
- * 哪天觉得慢就只带最近几条，其余按需拉
- */
-function withHistory(db: Dbs): Job[] {
-  const live = snapshot();
-  const seen = new Set(live.map((j) => j.id));
-  const past = [...db.user.recent(500).map((h) => jobFromRow(h, 'user')), ...db.bot.recent(500).map((h) => jobFromRow(h, 'bot'))]
-    .filter((j) => !seen.has(j.id));
-  return [...past, ...live];
-}
-
-/** 库里的一行 → 作业。没有逐条事件；posted 库里没存 —— "判了不用回"就等于没往群里发过，其余都发过 */
-function jobFromRow(h: Handled, mode: ModeName): Job {
-  // 定时任务跑的（见 runSchedule）：跟试跑一样没有原会话可回
-  const cron = h.msgId.startsWith('cron-') ? h.who : undefined;
-  return {
-    id: h.msgId, chatId: h.chatId, who: h.who, q: h.q, project: '', mode, ...(cron && { test: true, cron }),
-    status: h.status, answer: h.answer, error: h.error,
-    events: [], startedAt: h.startedAt, endedAt: h.endedAt, session: h.session, reason: h.reason, judgeMeta: h.judgeMeta,
-    posted: h.status !== 'skipped', sendError: h.sendError, ctx: h.ctx, out: h.out, seen: h.seen, oncall: h.oncall, bot: h.bot,
-  };
-}
-
-/* ---------- 卡片预览 ---------- */
-
-/** 把作业的事件流重新折成卡片 —— 跟群里真实发的走同一个 buildCard，预览不会漂移 */
-export function cardForJob(job: Job, status: CardStatus): unknown {
-  const b = new CardBuilder();
-  b.chrono = job.mode === 'bot';
-  for (const ev of job.events) b.push(ev);
-  if (!b.text.trim() && job.answer) b.text = job.answer;
-  return buildCard({
-    who: job.cron ? `定时 · ${job.who}` : job.who, q: job.q, status,   // 跟定时任务第一次发的那张一个标题
-    // 重启后从库里读回来的作业没有事件，session 只剩 job 上那个
-    text: b.text, process: b.process, tools: b.tools, session: b.session || job.session, chrono: b.chrono,
-    ms: job.endedAt && job.endedAt - job.startedAt, ctx: b.usage.ctx || job.ctx, out: b.usage.out || job.out,
-    bare: !!job.cron,   // 定时任务只放正文，跟第一次发的一样
-  });
-}
-
-function card(url: URL, res: ServerResponse, db: Dbs): void {
-  const id = decodeURIComponent(url.pathname.slice('/api/card/'.length));
-  const live = snapshot().find((j) => j.id === id);
-  const past = live ? undefined : (['user', 'bot'] as const)
-    .map((m) => { const h = db[m].get(id); return h && jobFromRow(h, m); })
-    .find(Boolean);
-  const job = live ?? past;
-  if (!job) return void json(res, 404, { error: '没有这个作业' });
-
-  const status = job.status as CardStatus;
-  // 没开过话题的作业，卡片只是"攒着的样子"，群里其实什么都没有
-  const posted = !!job.posted;
-  json(res, 200, { card: cardForJob(job, status), status, live: !!live, posted, events: job.events.length });
 }
 
 /* ---------- 配置 ---------- */
@@ -351,7 +357,7 @@ function inUse(c: Pick<Config, 'templates' | 'user' | 'bot'>) {
 function commit(patch: Partial<EditableConfig & Pick<Config, 'apis' | 'decisionApi' | 'schedules' | 'proxy'>>, cfg: Config, pool: Pool): string[] {
   saveConfig(patch);
   // 热更新：轮询循环每轮读 cfg.pollMs（当前这一觉睡完就换），并发上限直接改 Pool
-  Object.assign(cfg, loadConfig(), { me: cfg.me }); // me 不在文件里，是启动时从 lark-cli 认的
+  reloadConfig(cfg);
   pool.resize(cfg.maxJobs);
   broadcast({ type: 'config', config: editorConfig(cfg) });
   return [...new Set(inUse(cfg).map((r) => r.project))]
@@ -447,131 +453,6 @@ async function setChat(body: any, res: ServerResponse, cfg: Config, pool: Pool):
   json(res, 200, { ok: true, warnings });
 }
 
-/* ---------- 试跑 ---------- */
-
-/** 试跑可以指定模板（设置里「用这个模板试跑」）：只这一次当这个会话绑了它，不改配置 */
-function trialScope(cfg: Config, body: any, chatId: string): Scope {
-  const sc = scopeOf(cfg, body?.mode === 'bot' ? 'bot' : 'user');
-  const t = typeof body?.template === 'string' ? body.template : '';
-  return t && cfg.templates[t] ? { ...sc, chats: { ...sc.chats, [chatId]: t } } : sc;
-}
-
-function run(body: any, res: ServerResponse, cfg: Config, pool: Pool, db: Dbs): void {
-  const prompt = String(body?.prompt ?? '').trim();
-  const chatId = String(body?.chatId ?? '').trim();
-  // 从作业接着问时沿用它的入口，避免同一会话在两个入口绑了不同执行器。
-  const mode = body?.mode === 'bot' ? 'bot' : 'user';
-  const resume = String(body?.resume ?? '').trim();
-  // 接着问：那次是定时任务单独指定模板跑的，就还用它（见 sessionScope）。页面上显式选了模板的以页面为准
-  const sc = body?.template ? trialScope(cfg, body, chatId) : sessionScope(trialScope(cfg, body, chatId), db[mode], resume, chatId);
-  const template = resolveChat(sc, chatId);
-  const project = String(body?.project ?? '').trim() || template.project;
-  if (resume && !canResume(db[mode], resume, template.agent, project)) {
-    return void json(res, 400, { error: '接着问需要选择原会话的执行器和项目' });
-  }
-  if (resume && !sameThreadProfile(db[mode], resume, template)) {
-    return void json(res, 400, { error: '原 Codex 线程的模型或模板指令与当前配置不匹配，请用「试跑」新开一次' });
-  }
-  if (!prompt) return void json(res, 400, { error: '先写一句要问的话' });
-  if (!project) return void json(res, 400, { error: '这个会话的模板没配项目，去「模板」里填上' });
-  if (!existsSync(expandProject(project))) return void json(res, 400, { error: `项目路径不存在：${project}` });
-  // 同一个 session 起两个进程一起 resume，两边会各写各的、互相看不见
-  if (resume && snapshot().some((j) => j.status === 'running' && j.session === resume)) return void json(res, 409, { error: '这个 session 还在跑，等它跑完或者先终止' });
-  // 网页上接着问、卡片回到飞书原消息底下（见 runTest）
-  const replyTo = String(body?.replyTo ?? '');
-  if (replyTo && !/^om_[\w-]+$/.test(replyTo)) return void json(res, 400, { error: '只有飞书里来的作业能回原会话' });
-
-  json(res, 200, { id: runTest(sc, pool, db[mode], { chatId, project, prompt, resume: resume || undefined, mode, replyTo: replyTo || undefined }) });
-}
-
-/** 真消息的「再跑一次」：回原会话、用原身份重新处理（见 rerunMessage）。试跑的没有原会话，还是走 /api/run */
-async function rerun(body: any, res: ServerResponse, cfg: Config, pool: Pool, db: Dbs): Promise<void> {
-  const id = String(body?.id ?? '');
-  const mode: ModeName = body?.mode === 'bot' ? 'bot' : 'user';
-  if (!/^om_[\w-]+$/.test(id)) return void json(res, 400, { error: '只有飞书里来的作业能回原会话重跑' });
-  try {
-    await rerunMessage(cfg, pool, db[mode], id, mode);
-    json(res, 200, { ok: true });
-  } catch (e: any) {
-    json(res, 409, { error: e.message });
-  }
-}
-
-/**
- * 「重发到飞书」：CC 跑完了，只是卡片没发出去 / 收尾那帧没改上。不重跑，把结论重新发成一张新卡片 ——
- * 飞书来的回到原会话（原身份），试跑的发给自己。发出去了这条才算成功
- */
-async function resend(body: any, res: ServerResponse, cfg: Config, db: Dbs): Promise<void> {
-  const id = String(body?.id ?? '');
-  const mode: ModeName = body?.mode === 'bot' ? 'bot' : 'user';
-  const live = snapshot().find((j) => j.id === id);
-  const row = live ? undefined : db[mode].get(id);
-  const job = live ?? (row && jobFromRow(row, mode));
-  if (!job) return void json(res, 404, { error: '找不到这条作业' });
-  if (job.status === 'running') return void json(res, 409, { error: '还在跑，等它跑完' });
-  if (!job.answer) return void json(res, 409, { error: '没有结论可发，用「再跑一次」' });
-  const as = mode === 'bot' ? botAs(job.bot) : 'user';   // 当时哪个机器人接的就还是它
-  // 只是卡片的问题（CC 本身跑成了）就是「已完成」；CC 也没跑完就照实发「已中断」
-  const card = cardForJob(job, !job.error || job.error.startsWith('飞书卡片') ? 'done' : 'failed');
-  try {
-    if (job.test) {
-      // 定时任务回它的会话、用它的身份；别的发给我自己
-      const to = job.cron && job.chatId ? job.chatId : cfg.me;
-      if (!to) throw new Error('飞书还没登录（lark-cli），认不出你是谁');
-      const msg = await sendCard(to, card, job.cron ? as : 'user');
-      if (job.cron) db[mode].delivered(id, msg);
-    } else {
-      if (!/^om_[\w-]+$/.test(id)) throw new Error('消息 id 不对');
-      const m = await fetchMessage(id, job.oncall ? 'user' : as);   // oncall 的没 @机器人，它没权限读
-      if (!m) throw new Error('原消息取不到了：被撤回了，或者没权限');
-      db[mode].delivered(id, await replyCard(id, card, m.chat_type !== 'p2p', as));
-    }
-  } catch (e: any) {
-    return void json(res, 502, { error: `还是没发出去：${e.message}` });
-  }
-  log(`web 重发 ${id}`);
-  const patch = { status: 'done' as const, error: undefined, sendError: undefined, posted: true };
-  if (live) finishJob(id, patch);
-  else { const { events, ...meta } = { ...job, ...patch }; broadcast({ type: 'job', job: meta }); } // 历史作业不在内存里，直接推给页面
-  json(res, 200, { ok: true });
-}
-
-/** 后台终止一个在跑的作业（群里 @ 的或试跑的） */
-/** 失败的看过了：内存里的（开着的页面跟着减计数）和库里的（重启后还算看过）都记上。试跑不落库，只记内存 */
-export function see(body: any, res: ServerResponse, db: Dbs): void {
-  const id = String(body?.id ?? '');
-  if (!id) return void json(res, 400, { error: '缺 id' });
-  markSeen(id);
-  db.user.see(id);
-  db.bot.see(id);
-  json(res, 200, { ok: true });
-}
-
-function stop(body: any, res: ServerResponse): void {
-  const id = String(body?.id ?? '');
-  if (!stopJob(id)) return void json(res, 409, { error: '没在跑（跑完了，或者还在判定那一两秒，稍后再点）' });
-  log(`web 终止 ${id}`);
-  json(res, 200, { ok: true });
-}
-
-/**
- * 只看判定：这句话丢进这个会话会被判成什么。调提示词时用，不起 CC、不发飞书。
- * 当成"新问题"判（不是追问）；@ 只算 @ 了我。
- */
-async function judge(body: any, res: ServerResponse, cfg: Config): Promise<void> {
-  const prompt = String(body?.prompt ?? '').trim();
-  const chatId = String(body?.chatId ?? '').trim();
-  if (!prompt) return void json(res, 400, { error: '先写一句要问的话' });
-  const m = {
-    message_id: 'judge-preview', chat_id: chatId, message_position: '', content: prompt,
-    chat_type: body?.p2p === true ? 'p2p' : 'group',
-    sender: { id: 'ou_preview', name: '试跑', sender_type: 'user' }, mentions: [{ id: cfg.me }],
-  };
-  const v = await judgeFor(trialScope(cfg, body, chatId), m, false);
-  if (!v) return void json(res, 200, { none: true });
-  json(res, 200, { decision: v.decision, label: DECISION_CN[v.decision], reason: v.reason, meta: v.meta });
-}
-
 /* ---------- 定时任务 ---------- */
 
 /** 编辑框里的 cron：校验 + 算接下来几次 */
@@ -591,6 +472,7 @@ function cron(body: any, res: ServerResponse): void {
  */
 function setSchedule(body: any, res: ServerResponse, cfg: Config, pool: Pool): void {
   const from = String(body?.from ?? '');
+  if (body?.delete && !from) return void json(res, 400, { error: '缺少要删除的任务名' });
   const i = from ? cfg.schedules.findIndex((x) => x.name === from) : -1;
   if (from && i < 0) return void json(res, 404, { error: `没有定时任务「${from}」（可能刚被删了）` });
   const next: unknown[] = [...cfg.schedules];
@@ -659,7 +541,7 @@ export function explainTemplate(cfg: Config, draft: unknown): Line[] {
   if (r.agent === 'acp') {
     add('执行器', r.acpCommand ? `ACP：${r.acpAgent}（${r.acpCommand}），用它自己的登录和 MCP，不走「API 来源」`
       : r.acpAgent ? `ACP：「${r.acpAgent}」已经不在 ACP 列表里，跑不了` : 'ACP：没选 harness，跑不了', !r.acpCommand);
-    add('权限', (r.acpMode ? `它的 ${r.acpMode} 模式` : '没选：用它认得的安全模式（default / plan）') + '。它来问的：读文件、搜索、查网页放行，其余拒绝（飞书里没人点）');
+    add('权限', (r.acpMode ? `它的 ${r.acpMode} 模式` : '未指定，优先选可识别的安全模式，实际权限需确认') + '。它来问的：读文件、搜索、查网页放行，其余拒绝（飞书里没人点）', !r.acpMode);
     add('模型', (r.model || '跟随它自己的默认') + (r.acpEffort ? ` · 推理强度 ${r.acpEffort}` : ''));
   } else if (r.agent === 'codex') {
     add('执行器', 'Codex：用本机 Codex 自己的登录、模型和 MCP，不走「API 来源」');
@@ -737,10 +619,5 @@ export function conflicts(args: string[], cs: Record<string, unknown> | undefine
 async function readBody(req: any): Promise<any> {
   let raw = '';
   for await (const chunk of req) raw += chunk;
-  try { return JSON.parse(raw || '{}'); } catch { return {}; }
-}
-
-function json(res: ServerResponse, code: number, data: unknown): void {
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify(data));
+  return JSON.parse(raw);
 }

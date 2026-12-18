@@ -9,9 +9,22 @@ import { join } from 'node:path';
 // 先指到临时目录再动态 import：不然读的是仓库根上本机那份真配置 —— CI 上没有这个文件，测试就挂了
 const home = mkdtempSync(join(tmpdir(), 'lcr-auth-'));
 process.env.LCR_HOME = home;
+process.env.CLAUDE_CONFIG_DIR = join(home, 'claude');
 writeFileSync(join(home, 'config.json'), '{}');
 const { authUrl, front, mcpState, parseMcpList, routes, searchAvailable, skillsIn, syncableSettings, terminalScript, why } = await import('./auth.ts');
 const { mainApp } = await import('../lark.ts');
+
+test('向导保存来源后立即刷新内存，读取模型接口不回传令牌', async () => {
+  const { loadConfig } = await import('../config.ts');
+  const cfg = loadConfig();
+  cfg.decisionApi = { on: true };
+  const api = { name: '本地网关', kind: 'gateway', token: 'fake', baseUrl: 'https://example.com' };
+  assert.deepEqual(await routes['POST /api/setup/apis']({ apis: [api] }, { cfg }), { ok: true });
+  assert.ok(!cfg.decisionApi);
+  assert.equal(cfg.apis[0].token, 'fake');
+  const model = await routes['GET /api/setup/model']({}, { cfg });
+  assert.deepEqual(model, { apis: [{ name: api.name, kind: api.kind, baseUrl: api.baseUrl, hasToken: true, models: {} }], health: {} });
+});
 
 /** 真机上 `claude mcp list` 的样子（插件的 + claude.ai 连接器 + 几种状态，Windows 是 \r\n） */
 const SAMPLE = [

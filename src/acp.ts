@@ -1,9 +1,10 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname } from 'node:path';
 import { createInterface } from 'node:readline';
 import { expandProject } from './config.ts';
+import { killTree } from './bins.ts';
 import type { AgentEvent, RunOptions, RunResult } from './agent.ts';
 
 /**
@@ -12,7 +13,7 @@ import type { AgentEvent, RunOptions, RunResult } from './agent.ts';
  *
  * 各家不一样的地方，按 initialize / session/new 报的能力降级：
  *   - 系统提示词：v1 没有这项，新会话时放在第一条消息最前面（接回的会话里本来就有）
- *   - 接回会话：没报 loadSession、或者 load 失败 → 报「session not found」，pipeline 带完整话题从零重跑
+ *   - 接回会话：没报 loadSession 或找不到会话 → 报「session not found」，pipeline 带完整话题从零重跑
  *   - 跑到一半补消息：协议里没有，跟 Claude Code 一样掐掉上一问再问
  *   - 模型：有模型类的配置项就设，没有就用它自己的默认
  * 我们不提供 fs / terminal：harness 用它自己的工具。权限就是它自己的会话模式（模板里选），它来问的没人点，按 allow 答。
@@ -37,6 +38,31 @@ const READ_KINDS = ['read', 'search', 'fetch', 'think'];
  */
 const SAFE = ['default', 'plan'];
 export const safeMode = (modes: string[]) => SAFE.find((m) => modes.includes(m));
+
+// configOptions 里的模式也能分组，检测和运行必须看到同一份列表。
+const flat = (list: any[] = [], group?: string): AcpProbe['models'] =>
+  list.flatMap((o) => o.options ? flat(o.options, o.name ?? o.group) : [{ value: o.value, name: o.name ?? o.value, ...(group && { group }) }]);
+function sessionModes(s: any) {
+  const option = s?.configOptions?.find((c: any) => c.category === 'mode');
+  const modes: AcpProbe['modes'] = s?.modes?.availableModes?.map((m: any) => ({ id: m.id, name: m.name, description: m.description }))
+    ?? flat(option?.options).map((m) => ({ id: m.value, name: m.name }));
+  return { modes, mode: s?.modes?.currentModeId ?? option?.currentValue, safe: safeMode(modes.map((m) => m.id)) };
+}
+
+interface Status { command: string; state: 'running' | 'ok' | 'error'; since: number; error?: string; mode?: string }
+const statuses = new Map<string, Status & { count: number }>();
+export const acpStatus = (): Status[] => [...statuses.values()].map(({ count, ...s }) => s);
+function started(command: string) {
+  const active = statuses.get(command);
+  const s = active?.count ? active : { command, count: 0, state: 'running' as const, since: Date.now() };
+  s.count++;
+  statuses.set(command, s);
+  return (error?: string, mode?: string) => {
+    s.count--;
+    if (!s.count) statuses.set(command, { command, count: 0, state: error ? 'error' : 'ok', since: Date.now(), error, mode });
+  };
+}
+
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 
 /** 它来问的（模式没放行的）飞书里没人点：读文件 / 搜索 / 查网页放行，其余拒绝 */
@@ -46,28 +72,41 @@ export const allow = (kind: string | undefined): boolean => READ_KINDS.includes(
 const toolText = (content: any): string => (Array.isArray(content) ? content : [])
   .map((c) => c?.content?.text ?? (c?.type === 'diff' ? `改了 ${c.path}` : '')).filter(Boolean).join('\n');
 
+const live = new Set<ChildProcess>();
+process.on('exit', () => { for (const child of live) killTree(child, true); });
+
 /** 起进程、按行收发 JSON-RPC。它调我们没提供的方法（fs / terminal 之类）一律回「不支持」；没给 permission 就一律取消 */
 function connect(command: string, cwd: string, on: { update?: (u: any) => void; permission?: (p: any) => unknown } = {}) {
   const [cmd, ...args] = command.trim().split(/\s+/);
   const child = spawn(cmd, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  live.add(child);
   let stderr = '';
   let exited: Error | undefined;
   const pending = new Map<number, { res: (v: any) => void; rej: (e: Error) => void }>();
   const fail = (e: Error) => { exited ??= e; for (const p of pending.values()) p.rej(e); pending.clear(); };
   child.stderr.setEncoding('utf8').on('data', (s) => { stderr = (stderr + s).slice(-1000); });
   child.on('error', (e) => fail(new Error(`启动不了「${cmd}」：${e.message}`)));
-  child.on('close', () => fail(new Error(stderr.trim().split('\n').pop() || `「${cmd}」退出了`)));
+  const force = (why: string) => { fail(new Error(why)); killTree(child, true); };
+  // 从启动到配置会话共用一个期限。模型回答本身可以很长，不按这个期限中断。
+  const timer = setTimeout(() => force('ACP 初始化超时'), 30_000);
+  child.on('close', () => {
+    clearTimeout(timer);
+    live.delete(child);
+    fail(new Error(stderr.trim().split('\n').pop() || `「${cmd}」退出了`));
+  });
   child.stdin.on('error', () => {});
 
   let id = 0;
   const send = (m: unknown) => { if (!exited) child.stdin.write(JSON.stringify(m) + '\n'); };
   const call = (method: string, params: unknown): Promise<any> => exited ? Promise.reject(exited) : new Promise((res, rej) => {
+    if (method === 'session/prompt') clearTimeout(timer);
     pending.set(++id, { res, rej });
     send({ jsonrpc: '2.0', id, method, params });
   });
   createInterface({ input: child.stdout }).on('line', (line) => {
     let m: any;
     try { m = JSON.parse(line); } catch { return; }
+    if (exited || !m) return;
     if (m.method === 'session/update') return on.update?.(m.params?.update);
     if (m.method && m.id != null) {
       return send(m.method === 'session/request_permission'
@@ -80,12 +119,24 @@ function connect(command: string, cwd: string, on: { update?: (u: any) => void; 
     if (m.error) p.rej(new Error(m.error.message + (m.error.data ? '：' + JSON.stringify(m.error.data).slice(0, 200) : '')));
     else p.res(m.result);
   });
-  return { call, send, kill: () => child.kill() };
+  return { call, send, force, kill() {
+    clearTimeout(timer);
+    if (exited) return;
+    killTree(child);
+    setTimeout(() => killTree(child, true), 5_000).unref();
+  } };
 }
 
 export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult> {
   const emit = (e: AgentEvent) => o.onEvent?.(e);
-  const done = (r: RunResult): RunResult => { emit({ kind: 'done', ok: r.ok, text: r.text, sessionId: r.sessionId }); return r; };
+  let finish: ReturnType<typeof started> | undefined, actualMode: string | undefined;
+  const done = (r: RunResult): RunResult => {
+    // 原始错误可能含命令参数，只给状态页看固定文案。
+    const error = o.signal?.aborted ? 'ACP 已取消' : r.error === 'ACP 初始化超时' ? r.error : 'ACP 执行失败';
+    finish?.(r.ok ? undefined : error, actualMode);
+    emit({ kind: 'done', ok: r.ok, text: r.text, sessionId: r.sessionId });
+    return r;
+  };
   if (!opts.command.trim()) return done({ ok: false, text: '', error: '这个模板没选 ACP harness（或者选的那个已经删了），去设置 → ACP 登记' });
   if (o.signal?.aborted) return done({ ok: false, text: '' });
   const cwd = expandProject(o.project);
@@ -130,14 +181,15 @@ export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult
       ?? p.options?.find((x: any) => x.kind?.startsWith(ok ? 'allow' : 'reject'));
     return { outcome: pick ? { outcome: 'selected', optionId: pick.optionId } : { outcome: 'cancelled' } };
   };
-  const { call, send, kill } = connect(opts.command, cwd, { update, permission });
+  const { call, send, kill, force } = connect(opts.command, cwd, { update, permission });
+  finish = started(opts.command);
 
   let prompting = false;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
   const abort = () => {
-    if (!prompting) return void kill();
+    if (!prompting) return force('ACP 已取消');
     send({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
-    killTimer ??= setTimeout(kill, 5_000);
+    killTimer ??= setTimeout(() => force('等待 ACP 取消超时'), 5_000);
   };
   o.signal?.addEventListener('abort', abort, { once: true });
   try {
@@ -148,7 +200,10 @@ export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult
       if (!caps.loadSession) throw new Error('ACP session not found：它不支持接回会话');
       loading = true;
       try { s = await call('session/load', { sessionId: opts.resume, cwd, mcpServers: [] }); }
-      catch (e: any) { throw new Error('ACP session not found：' + e.message); }
+      catch (e: any) {
+        if (!/session not found|no such session|session .*not found/i.test(e.message)) throw e;
+        throw new Error('ACP session not found：' + e.message);
+      }
       finally { loading = false; }
       sessionId = opts.resume;
     } else {
@@ -156,17 +211,17 @@ export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult
       sessionId = s.sessionId;
     }
     // 会话模式 = 它的权限：模板选的，没选用认得的安全模式。模式可能走 modes，也可能只是一个 mode 类的配置项
-    const modeOpt = (s?.configOptions ?? []).find((c: any) => c.category === 'mode');
-    const modes: string[] = s?.modes?.availableModes?.map((m: any) => m.id) ?? modeOpt?.options?.map((x: any) => x.value) ?? [];
-    const current = s?.modes?.currentModeId ?? modeOpt?.currentValue;
-    if (opts.mode && !modes.includes(opts.mode)) throw new Error(`它没有「${opts.mode}」这个模式了（现在有：${modes.join('、') || '没报'}），去模板里重新选`);
-    const mode = opts.mode || safeMode(modes);
-    if (mode && mode !== current) {
-      if (s?.modes) await call('session/set_mode', { sessionId, modeId: mode });
-      else await call('session/set_config_option', { sessionId, configId: modeOpt.id, value: mode });
-    }
     const cfgOpt = (cat: string) => (s?.configOptions ?? []).find((c: any) => c.category === cat);
-    let model: string | undefined = cfgOpt('model')?.currentValue;
+    const { modes: available, mode: current, safe } = sessionModes(s);
+    const modes = available.map((m) => m.id);
+    if (opts.mode && !modes.includes(opts.mode)) throw new Error(`它没有「${opts.mode}」这个模式了（现在有：${modes.join('、') || '没报'}），去模板里重新选`);
+    const mode = opts.mode || safe;
+    if (mode && mode !== current) {
+      if (s?.modes?.availableModes) await call('session/set_mode', { sessionId, modeId: mode });
+      else await call('session/set_config_option', { sessionId, configId: cfgOpt('mode').id, value: mode });
+    }
+    actualMode = mode || current;
+    let model: string | undefined = cfgOpt('model')?.currentValue ?? s?.models?.currentModelId;
     if (opts.model) {
       const opt = cfgOpt('model');
       // 换模型后别的选项（思考强度）可能跟着变，回包里有就用新的
@@ -180,7 +235,7 @@ export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult
       if (!opt) throw new Error('它没报推理强度，模板里的设不上（留空就用它自己的默认）');
       await call('session/set_config_option', { sessionId, configId: opt.id, value: opts.effort });
     }
-    emit({ kind: 'init', sessionId: 'acp:' + sessionId, cwd, model });
+    emit({ kind: 'init', sessionId: 'acp:' + sessionId, cwd, model, permission: actualMode });
     if (!mode) emit({ kind: 'thinking', text: `模板没选模式，它也没有认得的安全模式，用的是它自己的默认（${current ?? '未知'}）：它不来问就直接做的操作管不到` });
 
     const text = !opts.resume && o.systemPrompt.trim() ? `${o.systemPrompt.trim()}\n\n---\n\n${o.prompt}` : o.prompt;
@@ -188,8 +243,8 @@ export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult
       try { return [{ type: 'image', mimeType: MIME[extname(p).toLowerCase()] ?? 'image/png', data: readFileSync(p).toString('base64') }]; }
       catch { return []; }
     }) : [];
+    o.signal?.throwIfAborted();
     prompting = true;
-    if (o.signal?.aborted) abort();
     const r = await call('session/prompt', { sessionId, prompt: [{ type: 'text', text }, ...images] });
     prompting = false;
     // 有的回复完才报上下文用量（cxb 晚 40ms 左右），关进程前等一小会儿，到了就走
@@ -242,7 +297,7 @@ export async function probeAcp(command: string): Promise<AcpProbe> {
   if (!command.trim()) return { ...out, error: '没填启动命令' };
   const cwd = tmpdir();
   const rpc = connect(command, cwd);
-  const timer = setTimeout(rpc.kill, 30_000);
+  const finish = started(command);
   try {
     const init = await rpc.call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
     const caps = init?.agentCapabilities ?? {};
@@ -250,25 +305,24 @@ export async function probeAcp(command: string): Promise<AcpProbe> {
       loadSession: !!caps.loadSession, image: !!caps.promptCapabilities?.image });
     let s: any;
     try { s = await rpc.call('session/new', { cwd, mcpServers: [] }); }
-    catch (e: any) { return { ...out, error: e.message, login: (init?.authMethods ?? []).map((m: any) => m.name) }; }
+    catch (e: any) {
+      out.error = e.message;
+      out.login = (init?.authMethods ?? []).map((m: any) => m.name);
+      return out;
+    }
     const opt = (cat: string) => (s?.configOptions ?? []).find((c: any) => c.category === cat);
-    // 选项可能分组：[{ group, name, options: [...] }]
-    const flat = (list: any[] = [], group?: string): AcpProbe['models'] =>
-      list.flatMap((o) => o.options ? flat(o.options, o.name ?? o.group) : [{ value: o.value, name: o.name ?? o.value, ...(group && { group }) }]);
     if (opt('model')) { out.models = flat(opt('model').options); out.model = opt('model').currentValue; }
     else if (s?.models) { out.models = s.models.availableModels.map((m: any) => ({ value: m.modelId, name: m.name ?? m.modelId })); out.model = s.models.currentModelId; }
-    out.modes = s?.modes?.availableModes?.map((m: any) => ({ id: m.id, name: m.name, description: m.description }))
-      ?? flat(opt('mode')?.options).map((m) => ({ id: m.value, name: m.name }));
-    out.mode = s?.modes?.currentModeId ?? opt('mode')?.currentValue;
-    out.safe = safeMode(out.modes.map((m) => m.id));
+    Object.assign(out, sessionModes(s));
     out.efforts = flat(opt('thought_level')?.options);
     out.effort = opt('thought_level')?.currentValue;
     if (caps.sessionCapabilities?.delete) await rpc.call('session/delete', { sessionId: s.sessionId }).catch(() => {});
     return out;
   } catch (e: any) {
-    return { ...out, error: e.message };
+    out.error = e.message;
+    return out;
   } finally {
-    clearTimeout(timer);
+    finish(out.error && 'ACP 检测失败', out.mode);
     rpc.kill();
   }
 }

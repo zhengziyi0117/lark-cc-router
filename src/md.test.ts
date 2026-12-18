@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { pageSource } from './page-source.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { marked } from 'marked';
@@ -8,7 +7,12 @@ import { marked } from 'marked';
  * 渲染器长在 page.html 里（就一个静态文件，没有构建步骤），所以这里把它那一段抠出来跑。
  * 抠的是 `const TAG_MAP =` 到 SSE 段之间 —— 正好是 TAG_MAP/cardTag/marked.use/mdNode。
  */
-const html = readFileSync(resolve(import.meta.dirname, 'page.html'), 'utf8');
+const html = pageSource();
+test('操作台脚本按页面顺序拼接，列表、详情、统计、设置一起可解析', () => {
+  const js = html.split('<script>').at(-1)!.split('</script>')[0];
+  for (const name of ['renderGroups', 'renderDetail', 'calendar', 'openSettings']) assert.ok(js.includes('function ' + name + '('));
+  assert.doesNotThrow(() => new Function(js));
+});
 const src = html.slice(html.indexOf('const TAG_MAP ='), html.indexOf('/* ---------- SSE ---------- */'));
 assert.ok(src.includes('marked.use'), '没从 page.html 里抠到渲染器，锚点是不是变了？');
 

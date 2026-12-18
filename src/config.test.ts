@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { linkSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
-import { join } from 'node:path';
-import { botOwns, loadConfig, saveConfig, sanitizeConfig, projectFor, promptFor, argsFor, resolveChat, routingTemplates, claudeSettingsFor, migrate, isOn, scopeOf, apiEnv, sanitizeApis, sanitizeDecisionApi, publicDecisionApi, sanitizeSchedules, sanitizeProxy } from './config.ts';
+import { dirname, join } from 'node:path';
+import { botOwns, loadConfig, reloadConfig, saveConfig, sanitizeConfig, projectFor, promptFor, argsFor, resolveChat, routingTemplates, claudeSettingsFor, migrate, isOn, scopeOf, apiEnv, sanitizeApis, sanitizeDecisionApi, publicDecisionApi, sanitizeSchedules, sanitizeProxy } from './config.ts';
 
 const ME = 'ou_me';
 /** 解会话要的是一个入口眼里的配置（chats / defaultTemplate 摊在顶上）。这些测试测的都是 @我 那份 */
@@ -253,6 +253,31 @@ test('保存只动传进去的键，原文的 ~ 和别的键都留着', () => {
 
   const cfg = loadUser(p);
   assert.equal(projectFor(cfg, 'oc_b'), join(homedir(), 'other'));
+});
+
+test('配置原子替换，不截断旧文件，只有当前用户可读写', () => {
+  const p = tmp(), before = readFileSync(p, 'utf8');
+  linkSync(p, p + '.old');
+  saveConfig({ maxJobs: 7 }, p);
+  assert.equal(readFileSync(p + '.old', 'utf8'), before);
+  assert.equal(loadConfig(p).maxJobs, 7);
+  if (process.platform !== 'win32') assert.equal(statSync(p).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(dirname(p)).sort(), ['config.json', 'config.json.old']);
+});
+
+test('热更新清掉最后一个 ACP 命令和已关闭的判定接口，保留登录身份和实际端口', () => {
+  const p = tmp(undefined, { acp: { cxb: 'cxb acp' }, decisionApi: { on: true } });
+  const cfg = loadConfig(p);
+  cfg.me = ME;
+  cfg.port = 20001;
+  const next = sanitizeConfig({ templates: cfg.templates, acp: {} }, cfg);
+  saveConfig({ ...next, ...sanitizeDecisionApi({ on: false }, cfg.decisionApi) }, p);
+  reloadConfig(cfg, p);
+  for (const c of [cfg, loadConfig(p)]) {
+    assert.ok(!('acp' in c));
+    assert.ok(!('decisionApi' in c));
+  }
+  assert.deepEqual([cfg.me, cfg.port], [ME, 20001]);
 });
 
 test('前端传来的配置一律过一遍：越界夹回去，坏值落回当前值', () => {

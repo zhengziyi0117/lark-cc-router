@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import { bin } from './bins.ts';
 import { expandProject, type Agent, type CodexApproval, type CodexSandbox } from './config.ts';
-import type { AgentEvent, RunOptions, RunResult } from './agent.ts';
+import type { AgentEvent, RunOptions, RunResult, Turn } from './agent.ts';
 
 export interface CodexOptions {
   model: string;
@@ -30,10 +30,15 @@ const input = (prompt: string, images: string[]) => [
 let server: AppServer | undefined;
 let generation = 0;
 const busy = new Set<string>(); // 重连期间仍由原作业持有线程
+interface Status { state: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'; since: number; error?: string }
+let status: Status = { state: 'idle', since: Date.now() };
+/** 只返回最近一次实际连接状态，打开统计页不启动代理。 */
+export const codexStatus = (): Status => ({ ...status });
 class ConnectionLost extends Error {}
 export function disconnectCodex(): void {
   generation++;
   server?.close(new Error('已断开 Codex App Server 连接'));
+  status = { state: 'idle', since: Date.now() };
 }
 process.on('exit', disconnectCodex);
 
@@ -96,7 +101,10 @@ class AppServer {
     });
     this.ready = this.opened.promise.catch(e => { throw new ConnectionLost('无法连接已有 Codex App Server：' + (stderr.trim() || e.message)); })
       .then(() => this.call('initialize', { clientInfo: { name: 'lark_cc_router', title: 'lark-cc-router', version: '1' } }))
-      .then(() => this.send({ method: 'initialized' })).catch((e) => { this.close(e); throw e; });
+      .then(() => {
+        this.send({ method: 'initialized' });
+        if (server === this) status = { state: 'connected', since: Date.now() };
+      }).catch((e) => { this.close(e); throw e; });
   }
 
   // daemon 重启后 proxy 可能一直等 stdin，直到写入才报断线。并发作业共享一次探活。
@@ -139,7 +147,10 @@ class AppServer {
     clearInterval(this.heartbeat);
     this.pong?.reject(error);
     this.opened.reject(error);
-    if (server === this) server = undefined;
+    if (server === this) {
+      server = undefined;
+      status = { state: 'error', since: Date.now(), error: 'Codex App Server 连接中断' };
+    }
     for (const wait of this.pending.values()) wait.reject(error);
     this.events.emit('closed', error);
     this.socket.terminate();
@@ -159,7 +170,15 @@ async function appServer(): Promise<AppServer> {
       if (!(e instanceof ConnectionLost) || epoch !== generation) throw e;
     }
   }
-  const client = server ??= new AppServer();
+  if (!server) {
+    if (status.state !== 'reconnecting') status = { state: 'connecting', since: Date.now() };
+    try { server = new AppServer(); }
+    catch (e) {
+      status = { state: 'error', since: Date.now(), error: '无法连接 Codex App Server' };
+      throw e;
+    }
+  }
+  const client = server;
   await client.ready;
   return client;
 }
@@ -220,6 +239,55 @@ function toolItem(i: any): { name: string; input: unknown; output: string } | un
   }
 }
 
+const toolFailed = (i: any) => ['failed', 'declined'].includes(i.status) || !!i.error || !!i.exitCode;
+
+/** 只读指定线程。运行中的作业用内存事件，不恢复、订阅或打断线程。 */
+export async function readCodexTranscript(session: string, expectedCwd?: string): Promise<{ cwd?: string; turns: Turn[] } | undefined> {
+  const id = /^codex:([\w-]+)$/.exec(session)?.[1];
+  if (!id || busy.has(id)) return;
+  try {
+    const client = await appServer();
+    if (busy.has(id)) return;
+    const { thread } = await client.call('thread/read', { threadId: id, includeTurns: true });
+    if (thread?.id !== id || busy.has(id) || thread.status?.type === 'active') return;
+    if (expectedCwd && thread.cwd !== expandProject(expectedCwd)) return;
+    // 分页线程的 thread/read 可以只给摘要，按原线程翻页取完整事件。
+    if (thread.historyMode === 'paginated' && (!thread.turns.length || thread.turns.some((t: any) => t.itemsView !== 'full'))) {
+      thread.turns = [];
+      let cursor: string | undefined;
+      do {
+        const page = await client.call('thread/turns/list', { threadId: id, sortDirection: 'asc', itemsView: 'full', cursor });
+        if (busy.has(id) || (cursor && cursor === page.nextCursor)) return;
+        thread.turns.push(...page.data);
+        cursor = page.nextCursor;
+      } while (cursor);
+    }
+    const turns: Turn[] = [];
+    for (const turn of thread.turns) {
+      if (turn.status === 'inProgress') continue;
+      const prompt = turn.items.filter((i: any) => i.type === 'userMessage')
+        .flatMap((i: any) => i.content.filter((b: any) => b.type === 'text').map((b: any) => b.text)).join('\n');
+      if (!prompt) continue;
+      const t = (turn.startedAt ?? thread.createdAt ?? 0) * 1000;
+      const events: Turn['events'] = [];
+      for (const i of turn.items) {
+        const started = i.startedAtMs ?? t;
+        const at = i.completedAtMs ?? started;
+        if (i.type === 'agentMessage') events.push({ kind: 'text', itemId: i.id, text: i.text, t: at });
+        else if (i.type === 'reasoning' && i.summary?.length) events.push({ kind: 'thinking', text: i.summary.join('\n'), t: at });
+        else {
+          const tool = toolItem(i);
+          if (!tool) continue;
+          events.push({ kind: 'tool', id: i.id, name: tool.name, input: tool.input, t: started });
+          if (i.status !== 'inProgress') events.push({ kind: 'result', id: i.id, text: tool.output.slice(0, 20_000), isError: toolFailed(i), t: at });
+        }
+      }
+      turns.push({ prompt, t, events });
+    }
+    return { cwd: thread.cwd, turns };
+  } catch { return; } // 旧代理不支持读取或记录已清理时，页面继续用作业库里的答复。
+}
+
 export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunResult> {
   const emit = (e: AgentEvent) => o.onEvent?.(e);
   const cwd = expandProject(o.project);
@@ -275,7 +343,7 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
           tools.add(i.id);
           emit({ kind: 'tool', id: i.id, name: tool.name, input: tool.input });
         }
-        if (end) emit({ kind: 'result', id: i.id, text: tool.output, isError: ['failed', 'declined'].includes(i.status) || !!i.error || !!i.exitCode });
+        if (end) emit({ kind: 'result', id: i.id, text: tool.output, isError: toolFailed(i) });
       }
     } else if (method === 'thread/tokenUsage/updated') {
       // last = 最近一次调模型（inputTokens 含缓存，就是上下文）；同一个 msgId，Usage 取最大的那个
@@ -381,6 +449,7 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
         subscribed = false;
         completion = Promise.withResolvers<Error | void>();
         if (turn) emit({ kind: 'thinking', text: 'Codex 连接中断，正在重连…' });
+        if (!server) status = { state: 'reconnecting', since: Date.now() };
         await delay(attempt ? 1_000 : 250, undefined, { signal: o.signal });
       } finally {
         client?.events.off('thread:' + thread, notify).off('closed', closed);
@@ -397,6 +466,7 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
     o.signal?.removeEventListener('abort', interrupt);
     if (subscribed) await client!.call('thread/unsubscribe', { threadId: thread }).catch(() => {});
     if (owned) busy.delete(thread!);
+    if (!server && !busy.size && status.state === 'reconnecting') status = { state: 'error', since: Date.now(), error: 'Codex 连接已断开' };
   }
   ok = ok && !o.signal?.aborted;
   text = partial || text;

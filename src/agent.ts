@@ -12,7 +12,7 @@ export interface McpStatus { name: string; status: string }
 
 /** 归一化后的 CC 事件 —— 卡片和 web UI 直接消费这个流，不用再懂 claude 的原始协议 */
 export type AgentEvent =
-  | { kind: 'init'; sessionId: string; cwd?: string; model?: string; mcp?: McpStatus[]; plugins?: string[] }
+  | { kind: 'init'; sessionId: string; cwd?: string; model?: string; permission?: string; mcp?: McpStatus[]; plugins?: string[] }
   | { kind: 'text'; text: string; itemId?: string; partial?: boolean }
   | { kind: 'thinking'; text: string }
   | { kind: 'tool'; id: string; name: string; input?: unknown }
