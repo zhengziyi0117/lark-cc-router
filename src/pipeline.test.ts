@@ -1128,6 +1128,22 @@ test('话题里 @：第一次带上整个话题（根消息起），追问只补
   assert.doesNotMatch(p2, /订单 123|李四|上次的回答/, '看过的、自己的卡片都不再塞');
 });
 
+test('话题里较早的 @ 晚到，下一问只补真正新增的讨论', async () => {
+  const db = tmpDb(), f = answering(), cfg = fullCfg('oc_bg'), pool = new Pool(1);
+  const messages = ['@机器人 早先的问题', '旧线索', '@机器人 新问题', '新线索', '@机器人 追问'].map((content, i) =>
+    topic({ message_id: 'om_late_' + i, thread_message_position: String(i), content }));
+  f.deps.threadIdOf = async () => 'omt_r';
+  f.deps.topic.list = async () => messages;
+  for (const i of [2, 0, 4]) {
+    const { message_id, thread_id, content } = messages[i];
+    await onBotMessage(cfg, pool, db, botEv({ message_id, thread_id, content }), BOT, f.deps);
+  }
+  assert.match(f.calls[0].prompt, /旧线索/);
+  assert.equal(f.calls[1].prompt, messages[0].content);
+  assert.match(f.calls[2].prompt, /新线索/);
+  assert.doesNotMatch(f.calls[2].prompt, /旧线索|新问题/);
+});
+
 test('不在话题里不读话题；读话题挂了照样回', async () => {
   const f = fake(async (o) => { emit(o, { kind: 'init', sessionId: 's' }); return { text: '好', ok: true }; });
   let reads = 0;

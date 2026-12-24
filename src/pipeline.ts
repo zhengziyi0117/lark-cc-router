@@ -579,6 +579,12 @@ export async function investigate(cfg: Scope, pool: Pool, db: Db, m: Message, de
       images: [...new Set([...(topic?.images ?? []), ...input.images])], seen: topic?.seen,
     };
   };
+  // 断线后旧 @ 可能晚到，不能让下一问重复带上已经看过的讨论。
+  const advanceSeen = (session: string, seen: number | undefined) => {
+    if (seen === undefined) return;
+    const key = seenKey(session);
+    if (seen > (db.meta<number>(key) ?? -Infinity)) db.setMeta(key, seen);
+  };
   // 同一轮连来两条补充，按收到的顺序取增量上下文，并在 Codex 确认后推进水位。
   let steering = Promise.resolve();
   const enableSteer = (send: Steer) => {
@@ -589,7 +595,7 @@ export async function investigate(cfg: Scope, pool: Pool, db: Db, m: Message, de
         const next = await prepare(msg, session);
         if (signal.aborted || ac.signal.aborted) return false;
         if (!await send(next.prompt, next.images)) return false;
-        if (next.seen !== undefined) db.setMeta(seenKey(session), Math.max(db.meta<number>(seenKey(session)) ?? -1, next.seen));
+        advanceSeen(session, next.seen);
         return true;
       });
       steering = sent.then(() => {}, () => {});
@@ -607,9 +613,10 @@ export async function investigate(cfg: Scope, pool: Pool, db: Db, m: Message, de
       systemPrompt: promptFor(cfg, m.chat_id),
       signal: ac.signal,
       onEvent: (e) => {
-        // 这个 session 在话题里看到这儿了，下次追问只补这之后的
-        if (e.kind === 'init' && seen !== undefined) db.setMeta(seenKey(e.sessionId), seen);
-        if (e.kind === 'init') db.setJobSession(m.message_id, e.sessionId);
+        if (e.kind === 'init') {
+          advanceSeen(e.sessionId, seen);
+          db.setJobSession(m.message_id, e.sessionId);
+        }
         if (usage.add(e)) db.setUsage(m.message_id, usage.ctx, usage.out);
         // 新开的 / 重跑换了的 session 也挂上，同一个 session 的追问才找得到它
         if (e.kind === 'init' && !inflight.has(e.sessionId)) inflight.set(e.sessionId, entry);
