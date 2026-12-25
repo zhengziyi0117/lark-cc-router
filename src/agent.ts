@@ -13,9 +13,9 @@ export interface McpStatus { name: string; status: string }
 /** 归一化后的 CC 事件 —— 卡片和 web UI 直接消费这个流，不用再懂 claude 的原始协议 */
 export type AgentEvent =
   | { kind: 'init'; sessionId: string; cwd?: string; model?: string; permission?: string; mcp?: McpStatus[]; plugins?: string[] }
-  | { kind: 'text'; text: string; itemId?: string; partial?: boolean }
-  | { kind: 'thinking'; text: string }
-  | { kind: 'tool'; id: string; name: string; input?: unknown }
+  | { kind: 'text'; text: string; itemId?: string; partial?: boolean; commentary?: true }
+  | { kind: 'thinking'; text: string; notice?: true } // 路由器自己的运行提醒仍要上卡
+  | { kind: 'tool'; id: string; name: string; input?: unknown; action?: { type: string; path?: string | null } }
   | { kind: 'result'; id: string; text: string; isError: boolean }
   | { kind: 'done'; ok: boolean; text: string; sessionId?: string }
   /** claude 打 API 失败、正在自己重试（它默认要试 10 次，401 也试，几分钟）。status 是 HTTP 状态码，连不上的时候没有 */

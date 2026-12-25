@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildCard, splitTables, summarize, thinkingCard, CardBuilder, CardStream, KitStream, titleFor, type CardInput, type Kit } from './card.ts';
+import { buildCard, splitTables, thinkingCard, CardBuilder, CardStream, KitStream, titleFor, type CardInput, type Kit } from './card.ts';
 import { Db } from './db.ts';
 import { Pool } from './store.ts';
 import { DatabaseSync } from 'node:sqlite';
@@ -13,14 +13,29 @@ const state = (o: Partial<CardInput> = {}): CardInput => ({
   status: 'running', text: '', process: '', tools: 0, ...o,
 });
 
-test('工具入参挑最能说明问题的那个字段', () => {
-  assert.equal(summarize({ command: 'grep -rn x', description: '搜索' }), 'grep -rn x');
-  assert.equal(summarize({ file_path: '/a/b.java' }), '/a/b.java');
-  assert.equal(summarize({ pattern: 'initSchedule' }), 'initSchedule');
-  assert.equal(summarize('裸字符串'), '裸字符串');
-  assert.equal(summarize(null), '');
-  assert.equal(summarize({ 别的: 1 }), '{"别的":1}');
-  assert.equal(summarize({ command: 'a\n  b' }), 'a b', '换行要压成一行');
+test('工具步骤用动作和路径，不回显搜索词、命令参数、SQL 和其他入参', () => {
+  const b = new CardBuilder();
+  b.push({ kind: 'tool', id: 'a', name: 'Bash', input: { command: 'grep -rn secret src/' } });
+  b.push({ kind: 'tool', id: 'b', name: 'Shell', input: "cat 'src/order status.ts'" });
+  b.push({ kind: 'tool', id: 'c', name: 'Shell', input: '复杂命令', action: { type: 'read', path: '/project/src/A.java' } });
+  b.push({ kind: 'tool', id: 'd', name: 'find .', input: { command: 'find .' } });
+  b.push({ kind: 'tool', id: 'e', name: 'mcp__db__sql_execute', input: { sql: 'SELECT secret' } });
+  b.push({ kind: 'tool', id: 'f', name: 'db/get_data_by_table', input: { query: 'secret' } });
+  b.push({ kind: 'tool', id: 'g', name: 'Bash', input: { command: 'curl -H secret' } });
+  b.push({ kind: 'tool', id: 'h', name: 'custom/lookup', input: { other: 'secret' } });
+  b.push({ kind: 'tool', id: 'i', name: 'Bash', input: { command: "sed 's/secret/other/'" } });
+  assert.deepEqual(b.process.split('\n'), ['🔍 搜索代码', '📄 读取文件 src/order status.ts', '📄 读取文件 /project/src/A.java',
+    '📂 查找文件', '🛠️ `db/sql_execute`', '🛠️ `db/get_data_by_table`', '💻 执行命令 curl', '🛠️ `custom/lookup`', '💻 执行命令 sed']);
+});
+
+test('MCP 按服务名和工具原名合并，和内置动作同名也不解析参数', () => {
+  const b = new CardBuilder();
+  for (const name of ['db/search', 'mcp__db__search', '日志/search', 'mcp__repo__read_file']) {
+    b.push({ kind: 'tool', id: name, name, input: { path: 'secret', command: 'cat secret' } });
+  }
+  b.push({ kind: 'tool', id: 'q', name: 'getqconfig' });
+  assert.equal(b.tools, 5);
+  assert.equal(b.process, '🛠️ `db/search` × 2\n🛠️ `日志/search`\n🛠️ `repo/read_file`\n🛠️ `getqconfig`');
 });
 
 test('先发出去的那张卡带着问题和提问人', () => {
@@ -37,14 +52,22 @@ test('状态决定头部颜色，群里扫一眼就知道结果', () => {
 
 test('结论全文直接露出来，只有过程收进折叠面板', () => {
   const text = '## 结论\n\n商户回调超时，状态没推进。\n\n细节一\n\n```\nstack\n```';
-  const els = (buildCard(state({ status: 'done', text, process: "<text_tag color='neutral'>Bash</text_tag> `ls`", tools: 3 })) as any).body.elements;
-  assert.deepEqual(els.map((e: any) => e.tag), ['markdown', 'markdown', 'collapsible_panel']);
-  assert.equal(els[1].content, text, '全文原样露出来，不再拆一段摘要 + 「完整结论」面板');
-  assert.equal(els[2].expanded, false);
-  assert.match(els[2].header.title.content, /3 次工具调用/);
+  const els = (buildCard(state({ status: 'done', text, process: '🔍 搜索代码 × 3', tools: 3, ms: 56_000 })) as any).body.elements;
+  assert.deepEqual(els.map((e: any) => e.tag), ['markdown', 'collapsible_panel', 'markdown']);
+  assert.equal(els[1].expanded, false);
+  assert.deepEqual(els[1].border, { color: 'grey', corner_radius: '6px' });
+  assert.equal(els[1].header.icon.token, 'down-small-ccm_outlined');
+  assert.equal(els[1].header.icon_position, 'right');
+  assert.equal(els[1].header.icon_expanded_angle, -180);
+  assert.equal(els[1].header.title.content, '执行过程 · 3 步 · 56 秒');
+  assert.equal(els[1].elements[0].text_size, 'notation');
+  assert.equal(els[2].content, text);
 
-  const running = (buildCard(state({ process: 'p', tools: 1 })) as any).body.elements;
-  assert.equal(running.find((e: any) => e.tag === 'collapsible_panel').expanded, false, '跑的时候过程也收着');
+  const running = (buildCard(state({ process: 'p', tools: 1, ms: 1234 })) as any).body.elements;
+  assert.equal(running[1].expanded, false);
+  assert.equal(running[1].header.title.content, '执行过程');
+  assert.deepEqual(running[1].border, els[1].border);
+  assert.equal(running[1].elements[0].element_id, 'proc');
 });
 
 test('没有过程就不放折叠面板（避免空壳）', () => {
@@ -59,27 +82,37 @@ test('正文截断方向跟着状态走：跑的时候留尾部，收尾留结�
   assert.ok(!fin.includes('尾巴'), '收尾要留头部');
 });
 
-test('正文太长时过程让位，正文优先 —— 别让工具输出把结论挤没', () => {
-  const card = JSON.stringify(buildCard(state({ text: '结'.repeat(20000), process: '工具输出', tools: 7, status: 'done' })));
-  assert.ok(card.includes('过程已省略'), '过程撤掉，但留一句说明它调过工具');
-  assert.ok(card.includes('7 次工具调用'), '次数还在面板标题里');
-  assert.ok(card.includes('结'.repeat(100)), '正文必须还在');
+test('正文和完整过程一起放不下就移除面板，正文和耗时保留', () => {
+  const text = '结'.repeat(7000);
+  for (const status of ['running', 'done'] as const) {
+    const c = buildCard(state({ text, process: '读取文件\n'.repeat(1000), tools: 1000, status, ms: 56_000 }));
+    const json = JSON.stringify(c);
+    assert.doesNotMatch(json, /collapsible_panel|读取文件|省略/);
+    assert.ok(json.includes(text));
+    if (status === 'done') assert.match(json, /56s/);
+  }
 });
 
-test('塞得下的时候正文一个字都不能少 —— 要裁先裁过程', () => {
-  const body = '结'.repeat(7000);          // 21KB，自己就占了大半张卡
-  const card = JSON.stringify(buildCard(state({ text: body, process: '想'.repeat(50000), tools: 9, status: 'done' })));
-  assert.ok(card.includes(body), '正文完整，一个不少');
-  assert.ok(card.includes('9 次工具调用'), '过程让位但还在（没小到要整个撤掉）');
-  assert.ok(card.includes('…'), '过程被裁了，正文没裁');
+test('超过旧的 8KB 过程上限也能完整放下，过程自己超整卡预算就整个不展示', () => {
+  const b = new CardBuilder();
+  for (let i = 0; i < 300; i++) b.push({ kind: 'tool', id: String(i), name: 'Read', input: { file_path: '/project/src/orders/File' + i + '.java' } });
+  const opts = state({ process: b.process, tools: b.tools, text: '结论', status: 'done' });
+  assert.ok(Buffer.byteLength(opts.process) > 8192);
+  assert.equal((buildCard(opts) as any).body.elements[1].elements[0].content, opts.process);
+  assert.doesNotMatch(JSON.stringify(buildCard({ ...opts, process: opts.process.repeat(3) })), /collapsible_panel|读取文件|省略/);
 });
 
-test('整卡不超飞书的 30KB 上限 —— 超了接口直接拒收', () => {
-  const big = buildCard(state({
-    text: '汉'.repeat(50000), process: '> ' + '思'.repeat(50000),
-    tools: 99, session: 'x'.repeat(36), status: 'done',
-  }));
-  assert.ok(Buffer.byteLength(JSON.stringify(big)) <= 30 * 1024, `实际 ${Buffer.byteLength(JSON.stringify(big))} 字节`);
+test('长正文包含大量转义时，卡片和二次序列化的请求都在预算内', () => {
+  for (const text of ['汉'.repeat(50000), '{"key":"x"}\n'.repeat(2400), '😀\\'.repeat(8000), '文字\n'.repeat(5000)]) {
+    for (const status of ['running', 'done'] as const) {
+      const card = buildCard(state({ text, process: '查询数据', tools: 1, session: 'x'.repeat(36), status }));
+      const data = JSON.stringify(card);
+      assert.ok(Buffer.byteLength(data) <= 24 * 1024);
+      assert.ok(Buffer.byteLength(JSON.stringify({ card: { type: 'card_json', data }, sequence: 123 })) <= 30 * 1024);
+      assert.doesNotMatch(data, /collapsible_panel|�/);
+      assert.match(data, /…/);
+    }
+  }
 });
 
 test('按字节裁不会把汉字切成半个', () => {
@@ -87,23 +120,17 @@ test('按字节裁不会把汉字切成半个', () => {
   assert.ok(!card.includes('�'), '半个 UTF-8 字符解码出来就是替换符');
 });
 
-test('事件流分两块：正文 / 排查过程，互不串味', () => {
+test('工具前的过场话、思考、工具原文不上卡，后到的工具结果不抹掉结论', () => {
   const b = new CardBuilder();
-  b.push({ kind: 'init', sessionId: 's1' });
+  b.push({ kind: 'text', text: '我先看日志' });
   b.push({ kind: 'thinking', text: '先看看调度初始化' });
   b.push({ kind: 'tool', id: 't1', name: 'Bash', input: { command: 'grep -rn initSchedule src/' } });
-  b.push({ kind: 'result', id: 't1', text: 'src/A.java:12: initSchedule();', isError: false });
+  assert.equal(b.text, '');
   b.push({ kind: 'text', text: '卡在初始化调度。' });
-  b.push({ kind: 'done', ok: true, text: '卡在初始化调度。' });
-
-  assert.equal(b.tools, 1, 'init/done 不算工具调用');
-  assert.ok(b.text.includes('卡在初始化调度'));
-  assert.ok(!b.text.includes('grep') && !b.text.includes('先看看调度初始化'), '思考和工具都不能混进正文');
-  assert.ok(b.process.includes('Bash') && b.process.includes('grep -rn initSchedule'));
-  assert.ok(b.process.includes('src/A.java:12'), '工具返回原文要留着 —— 以前整类事件都被丢了');
-
-  const card = JSON.stringify(buildCard(state({ text: b.text, process: b.process, tools: b.tools })));
-  assert.ok(card.includes('initSchedule'));
+  b.push({ kind: 'result', id: 't1', text: 'src/A.java:12: initSchedule();', isError: false });
+  assert.equal(b.text.trim(), '卡在初始化调度。');
+  assert.equal(b.tools, 1);
+  assert.equal(b.process, '🔍 搜索代码');
 });
 
 test('流式正文的快照原地更新，收尾时每句话只留一份', () => {
@@ -116,65 +143,42 @@ test('流式正文的快照原地更新，收尾时每句话只留一份', () =>
   assert.equal(b.text.trim(), '先看\n\n结论如下');
 });
 
-test('思考和工具调用在**同一条时间线**上，顺序不能丢', () => {
-  // 拆成两个框的话，"看到报错 → 想到查 X → 调 Bash → 想到 Y" 这条因果链就得让读的人
-  // 自己在脑子里 zip 回去。工具返回的原始输出本来也在这一块里，拆出思考并不是"信号 vs 噪声"
+test('Codex 过场消息不进正文，旧版未标记时也以整轮的最终回复收尾', () => {
   const b = new CardBuilder();
-  b.push({ kind: 'thinking', text: '先看调度' });
-  b.push({ kind: 'tool', id: 't1', name: 'Bash', input: { command: 'grep -rn initSchedule src/' } });
-  b.push({ kind: 'result', id: 't1', text: 'src/A.java:12', isError: false });
-  b.push({ kind: 'thinking', text: '嗯，看这个文件' });
-  b.push({ kind: 'tool', id: 't2', name: 'Read', input: { file_path: 'src/B.java' } });
-
-  const i = (s) => b.process.indexOf(s);
-  assert.ok(i('先看调度') < i('grep -rn initSchedule'), '思考在它引出的那次调用之前');
-  assert.ok(i('grep -rn initSchedule') < i('src/A.java:12'), '返回跟在调用之后');
-  assert.ok(i('src/A.java:12') < i('嗯，看这个文件'), '第二段思考在第一次返回之后');
-  assert.ok(i('嗯，看这个文件') < i('src/B.java'), '第二次调用在第二段思考之后');
-  assert.ok(b.process.includes("<font color='grey'>"), '思考渲染成灰字旁白，跟工具标签区分得开');
+  b.push({ kind: 'init', sessionId: 'codex:demo' });
+  b.push({ kind: 'text', text: '正在查', partial: true, commentary: true });
+  b.push({ kind: 'text', text: '正在查询', commentary: true });
+  assert.equal(b.text, '');
+  b.push({ kind: 'text', text: '已找到' });
+  b.push({ kind: 'text', text: '结论' });
+  b.push({ kind: 'done', ok: true, text: '结论' });
+  assert.equal(b.text, '结论');
 });
 
-test('光想不调工具时，面板标题不写"0 次工具调用"', () => {
-  const card = buildCard(state({ process: '> 想了想，这题不用查代码', tools: 0, text: '答：…' }));
-  const [proc] = card.body.elements.filter((e) => e.tag === 'collapsible_panel');
-  assert.equal(proc.header.title.content, '过程');
-});
-
-test('过程只有一个折叠框，收尾后收起', () => {
-  const card = buildCard(state({ status: 'done', text: '结论', process: 'x', tools: 1 }));
-  const panels = card.body.elements.filter((e) => e.tag === 'collapsible_panel');
-  assert.equal(panels.length, 1, '思考并进排查过程了，不再各占一个框');
-  const [proc] = panels;
-  assert.equal(proc.expanded, false, '结论才是焦点，过程收尾后收起');
-  assert.equal(proc.elements[0].text_size, 'notation', '次要信息用小一号');
-  assert.equal(proc.header.title.content, '过程 · 1 次工具调用');
-});
-
-test('排查过程的截断方向也跟状态走 —— 思考并进来之后这块长多了', () => {
-  const long = '想'.repeat(4000) + '刚查到这里';
-  assert.ok(JSON.stringify(buildCard(state({ process: long }))).includes('刚查到这里'), '跑的时候看它正在干嘛');
-  const fin = JSON.stringify(buildCard(state({ process: long, status: 'done' })));
-  assert.ok(!fin.includes('刚查到这里'), '收尾留头部：这次排查从哪儿查起的');
-});
-
-test('内容里的 markdown 特殊字符要转义，不然会把卡片格式搞乱', () => {
-  // 飞书卡片 markdown 真的会解析这些：`a_b_c` 变斜体、`---` 变分割线、`<T>` 直接消失
+test('按发起顺序合并连续同类步骤，乱序返回的失败标到原位，空输出也算', () => {
   const b = new CardBuilder();
-  b.push({ kind: 'tool', id: 't1', name: 'Bash', input: { command: 'echo "---FILE TYPE---" && cat a_b_c.txt' } });
-  b.push({ kind: 'thinking', text: '用 <T> 泛型，注意 * 号和 _下划线_' });
-  const card = JSON.stringify(buildCard(state({ process: b.process, tools: b.tools })));
-  assert.ok(card.includes('&#42;') && card.includes('&#60;'), '思考里的 * 和 < 要转成数字实体');
-  assert.ok(!card.includes('注意 * 号'), '不能原样出去');
-  assert.ok(card.includes('&#95;'), '下划线也要转，不然 a_b_c 会变斜体');
-  // 工具名/入参走的是 inline code 和 text_tag，也在正文层，一样要转
-  assert.ok(card.includes('&#45;') || !card.includes('---FILE TYPE---'), '入参里的 --- 不能原样出去');
+  for (const id of ['a', 'b', 'c', 'd']) b.push({ kind: 'tool', id, name: 'Grep' });
+  b.push({ kind: 'tool', id: 'e', name: 'Read', input: { file_path: 'src/B.java' } });
+  b.push({ kind: 'tool', id: 'f', name: 'Grep' });
+  b.push({ kind: 'result', id: 'e', text: '不可展示的错误内容', isError: true });
+  b.push({ kind: 'result', id: 'c', text: '', isError: true });
+  assert.equal(b.tools, 6);
+  assert.equal(b.process, '🔍 搜索代码 × 2\n🔍 搜索代码（失败）\n🔍 搜索代码\n📄 读取文件 src/B.java（失败）\n🔍 搜索代码');
 });
 
-test('工具返回带 ``` 不会把外层代码块提前闭合', () => {
+test('保留文件所在目录，路径里的 markdown、换行和伪标签不能改变卡片布局', () => {
   const b = new CardBuilder();
-  b.push({ kind: 'result', id: 't1', text: '```js\nx\n```' });
-  const inner = b.process.split('```');
-  assert.equal(inner.length % 2, 1, '成对的 ``` 才不会被截断');
+  b.push({ kind: 'tool', id: 'a', name: 'Read', input: { file_path: '/src/a_b/<T>*\n---.ts' } });
+  assert.equal(b.process, '📄 读取文件 /src/a&#95;b/&#60;T&#62;&#42; &#45;&#45;&#45;.ts');
+});
+
+test('没有工具不放面板，路由器自己的提醒仍显示', () => {
+  const b = new CardBuilder();
+  b.push({ kind: 'thinking', text: '不放在卡片里' });
+  b.push({ kind: 'thinking', notice: true, text: '连接断开' });
+  const json = JSON.stringify(buildCard(state({ process: b.process, tools: b.tools, notice: b.notice })));
+  assert.doesNotMatch(json, /collapsible_panel|不放在卡片里/);
+  assert.match(json, /连接断开/);
 });
 
 test('没开话题之前一个字节都不发，开的时候把攒下的一次性推出去', async () => {
@@ -194,8 +198,8 @@ test('没开话题之前一个字节都不发，开的时候把攒下的一次�
   assert.equal(s.opened, true);
   assert.equal(sent.length, 1, '开话题时把攒下的一次性推出去');
   const card = JSON.stringify(sent[0]);
-  assert.ok(card.includes('grep -rn initSchedule'), '开话题前攒的事件不能丢');
-  assert.ok(card.includes('这条好像是寒暄'), '思考也要在 —— 它现在排在工具调用前面，同一条时间线');
+  assert.match(card, /搜索代码/);
+  assert.doesNotMatch(card, /这条好像是寒暄|initSchedule/);
 
   await s.open();
   assert.equal(opens, 1, '重复开是空操作');
@@ -368,43 +372,6 @@ test('并发上限热更新：调大马上放排队的进来，调小不掐在�
 
 /* ---------- 流式卡片（机器人） ---------- */
 
-test('按时间顺序（机器人）：过场话挪进过程、排在它引出的工具前面，正文只留最后一段；结论紧跟问题，过程收在下面', () => {
-  const b = new CardBuilder();
-  b.chrono = true;
-  b.push({ kind: 'text', text: '我先看下日志' });
-  assert.equal(b.text.trim(), '我先看下日志', '跑的时候分不清是不是最后一段，先放正文');
-  b.push({ kind: 'tool', id: 't', name: 'Bash', input: { command: 'grep x' } });
-  b.push({ kind: 'result', id: 't', text: 'hit', isError: false });
-  b.push({ kind: 'text', text: '结论：是 Y' });
-  assert.equal(b.text.trim(), '结论：是 Y');
-  assert.ok(b.process.indexOf('我先看下日志') < b.process.indexOf('Bash'), '过场话在工具前面');
-
-  const els = (buildCard({ who: '张三', q: '问', status: 'done', text: b.text, process: b.process, tools: 1, chrono: true }) as any).body.elements;
-  assert.deepEqual(els.map((e: any) => e.tag), ['markdown', 'markdown', 'collapsible_panel']);
-  assert.match(els[1].content, /结论/);
-});
-
-test('机器人的卡片：思考只留开头、不放工具输出；超了丢最老的步骤，跑完也留着最后几步和结论', () => {
-  const b = new CardBuilder();
-  b.chrono = true;
-  for (let i = 0; i < 200; i++) {
-    b.push({ kind: 'thinking', text: `第${i}轮想法 ` + '很长的推理'.repeat(400) });
-    b.push({ kind: 'tool', id: `t${i}`, name: 'Bash', input: { command: `grep step${i}` } });
-    b.push({ kind: 'result', id: `t${i}`, text: 'RAW_OUTPUT '.repeat(50), isError: false });
-  }
-  b.push({ kind: 'text', text: '结论：是 Y' });
-  assert.doesNotMatch(b.process, /RAW_OUTPUT/);
-  assert.ok(b.process.length < 200 * 250, '每段思考只剩开头一行');
-
-  const card = buildCard({ who: '张三', q: '问', status: 'done', text: b.text, process: b.process, tools: 200, chrono: true });
-  const json = JSON.stringify(card);
-  assert.ok(Buffer.byteLength(json) <= 24 * 1024);
-  assert.match(json, /grep step199/, '最后一步在');
-  assert.doesNotMatch(json, /grep step0`/, '最老的丢了');
-  assert.match(json, /结论：是 Y/);
-  assert.doesNotMatch(json, /text_tag[^>]*$|^[^<]*\/text_tag>/m, '不从一行中间切');
-});
-
 /** 记下 CardKit 上的每一步；closeOnce() 让下一次打字报「流式模式已关」（开 10 分钟会自己关） */
 function fakeKit() {
   const ops: any[] = [];
@@ -449,14 +416,16 @@ test('流式卡片：建实体按 card_id 发；骨架不变只打字（正文�
   s.push({ kind: 'tool', id: 't', name: 'Bash', input: { command: 'ls' } });
   await settle();
   assert.equal(k.ops.at(-1)[0], 'update', '多出过程面板 = 骨架变了，整卡替换');
-  assert.doesNotMatch(JSON.stringify(k.ops.at(-1)[1]), /次工具调用/, '跑的时候面板标题不写次数，不然每次工具调用都得整卡重写');
-
-  await s.finish('', true);
+  assert.equal(k.ops.at(-1)[1].body.elements[1].header.title.content, '执行过程');
+  s.push({ kind: 'tool', id: 't2', name: 'Read', input: { file_path: 'src/order.ts' } });
+  await settle();
+  assert.deepEqual(k.ops.at(-1).slice(0, 3), ['text', 'proc', '📂 查找文件\n📄 读取文件 src/order.ts']);
+  await s.finish('结论', true);
   const [off, last] = k.ops.slice(-2);
   assert.deepEqual(off.slice(0, 2), ['streaming', false]);
   assert.equal(last[0], 'update');
   assert.match(JSON.stringify(last[1]), /已完成/);
-  assert.match(JSON.stringify(last[1]), /1 次工具调用/);
+  assert.match(JSON.stringify(last[1]), /执行过程 · 2 步 · \d+ 秒/);
   assert.doesNotMatch(JSON.stringify(last[1]), /streaming_mode/, '收尾帧不流式');
   const seqs = k.ops.filter((o) => o[0] !== 'create').map((o) => o.at(-1));
   assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b), 'sequence 严格递增');
@@ -476,6 +445,30 @@ test('流式卡片：CardKit 建不出来就退回普通卡片，别让机器人
   assert.match(JSON.stringify(sent[0]), /"schema":"2.0"/, '发的是普通卡片 JSON');
   assert.doesNotMatch(JSON.stringify(sent[0]), /streaming_mode/);
   assert.match(JSON.stringify(plain.at(-1)), /已完成/, '收尾走原地 PATCH');
+});
+
+test('飞书仍报大小超限时，两种入口都在原卡去掉过程重试，保留正文', async () => {
+  for (const bot of [false, true]) {
+    const k = fakeKit();
+    const finals: string[] = [];
+    const update = async (_id: string, card: unknown) => {
+      const json = JSON.stringify(card);
+      if (!json.includes('已完成')) return;
+      finals.push(json);
+      if (json.includes('collapsible_panel')) throw Object.assign(new Error('too big'), { code: 200860 });
+    };
+    k.kit.update = update;
+    const s = bot ? new KitStream(k.kit, async () => 'msg', '张三', '问', update)
+      : new CardStream(async () => 'msg', '张三', '问', update);
+    await s.open();
+    s.push({ kind: 'tool', name: 'Read', id: '1' });
+    await s.finish('实际结论', true);
+    assert.equal(s.error, undefined);
+    assert.equal(finals.length, 2);
+    assert.match(finals[0], /执行过程/);
+    assert.doesNotMatch(finals[1], /collapsible_panel/);
+    assert.match(finals[1], /实际结论/);
+  }
 });
 
 test('流式卡片：收尾那帧写失败会重试（丢了卡片就永远停在处理中）', async () => {
@@ -506,7 +499,7 @@ test('一个 markdown 组件最多 4 张表（飞书超了整卡拒收）：第 
   const nine = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(t).join('\n\n');
   const card: any = buildCard({ who: 'w', q: 'q', status: 'done', text: [1, 2, 3, 4, 5].map(t).join('\n\n'), process: nine, tools: 1 });
   const ids = JSON.stringify(card).match(/"element_id":"\w+"/g);
-  assert.deepEqual(ids, ['"element_id":"body"', '"element_id":"body2"', '"element_id":"proc"', '"element_id":"proc2"', '"element_id":"proc3"']);
+  assert.deepEqual(ids, ['"element_id":"proc"', '"element_id":"proc2"', '"element_id":"proc3"', '"element_id":"body"', '"element_id":"body2"']);
   // 只放正文（定时任务）：原问题、过程不要，session 留着（终端里能 --resume）
   const bare: any = buildCard({ who: 'w', q: '原问题', status: 'done', text: '结论', process: '过程', tools: 2, session: 's1', bare: true });
   assert.deepEqual(bare.body.elements.map((e: any) => e.content), ['结论', "<font color='grey'>Claude Code · session s1</font>"]);

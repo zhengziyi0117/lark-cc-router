@@ -1,31 +1,20 @@
 import { updateCard } from './lark.ts';
 import { Usage, type AgentEvent } from './agent.ts';
+import type { Job } from './bus.ts';
 
 /**
  * 卡片 JSON 组装 + CardStream（正文 / 排查过程分开累积，节流后原地更新同一条消息）。
- * 发送 / 更新都用我本人的身份，见 lark.ts 的 replyCard / updateCard。
+ * 普通卡片整卡 PATCH，机器人优先用 CardKit 流式更新。
  *
  * CardBuilder 是唯一把事件流折叠成卡片内容的地方 —— 群里的卡片和 web UI 的预览
  * 走的是同一条路径，预览不会跟真实卡片漂移。
  */
 
-const MAX_RESULT = 500;     // 单条工具返回
-/**
- * 整卡 JSON 的字节预算。飞书对卡片 JSON 的硬上限是 30KB（超了直接拒收），
- * 留 6KB 给外层那层 `{content: "<转义过的卡片>"}` 和 JSON 结构。
- *
- * **按字节不按字数**：中文一个字 3 字节，转义出来的 `&#60;` 一个字符占 5 字节。
- * 正文优先吃这个预算，过程吃剩下的 —— 见 buildCard。
- */
+/** 飞书上限 30KB，整卡 JSON 先按 24KB 控制，外层转义另验。 */
 const MAX_BYTES = 24 * 1024;
-/** 正文短的时候过程也别无限长 —— 一堆工具输出不叫信息 */
-const MAX_PROCESS_BYTES = 8 * 1024;
-/** 机器人的卡片（chrono）上每段思考留多少字 */
-const THINK_HEAD = 100;
-/** 过程被正文挤到这么小就不值得占地方了，整个撤掉 */
-const MIN_PROCESS_BYTES = 600;
 /** 流式节流：CC 事件很密，全推会把更新接口打爆 */
 const THROTTLE_MS = 1200;
+const sizeError = (e: any) => e.code === 200860 || /\b200860\b|card content exceeds limit/i.test(e.message);
 
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s);
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -41,27 +30,15 @@ function dur(ms: number): string {
  * 按**字节**裁。直接 slice 会把一个汉字/emoji 切成半个，出去是乱码 ——
  * 在 UTF-8 字节上退到字符边界再解码。`tail` = 保留尾部（流式看最新）。
  */
-function clipBytes(s: string, max: number, tail = false): string {
-  const buf = Buffer.from(s, 'utf8');
-  if (buf.length <= max) return s;
-  let a = 0;
-  let b = max;
-  if (tail) {
-    a = buf.length - max;
-    b = buf.length;
-    while (a < b && (buf[a] & 0xc0) === 0x80) a++;
-    // 从下一段开头接上：切在一行中间会留下半个 <text_tag>，原样露在卡片上
-    const rest = buf.subarray(a, b).toString('utf8');
-    const i = rest.indexOf('\n\n');
-    return '…\n\n' + (i >= 0 ? rest.slice(i + 2) : rest);
-  }
-  while (b > 0 && (buf[b] & 0xc0) === 0x80) b--;
-  return buf.subarray(0, b).toString('utf8') + '…';
+function clipBytes(buf: Buffer, max: number, tail: boolean): string {
+  let cut = tail ? buf.length - max : max;
+  while ((buf[cut] & 0xc0) === 0x80) cut += tail ? 1 : -1;
+  return tail ? '…' + buf.toString('utf8', cut) : buf.toString('utf8', 0, cut) + '…';
 }
 
 /**
  * 卡片 markdown 会真的解析 `* _ ~ \` > < [ ] #` —— 这些字符出现在**内容**里必须转义，
- * 不然思考里的 `a_b_c` 会变斜体、`<T>` 会消失。转义成数字实体，渲染出来还是原字符。
+ * 不然路径里的 `a_b_c` 会变斜体、`<T>` 会消失。转义成数字实体，渲染出来还是原字符。
  * `---` 单独一行会变分割线，所以连着的三个以上减号也转；单个 `-` 留着，列表还能用。
  */
 const esc = (s: string) =>
@@ -69,26 +46,50 @@ const esc = (s: string) =>
     .replace(/[\\*_~`><[\]!#]/g, (c) => `&#${c.charCodeAt(0)};`)
     .replace(/-{3,}/g, (m) => m.replace(/-/g, '&#45;'));
 
-/** 工具入参里挑一个最能说明"在干嘛"的字段，比甩一坨 JSON 可读 */
-const ARG_KEYS = ['command', 'file_path', 'path', 'pattern', 'query', 'url', 'prompt', 'description', 'skill'];
+/** 内置工具展示动作和文件路径。 */
+const FILE_ACTIONS = new Map(Object.entries({
+  read: '📄 读取文件', read_file: '📄 读取文件', read_text_file: '📄 读取文件',
+  write: '📝 写入文件', write_file: '📝 写入文件', edit: '📝 修改文件', multiedit: '📝 修改文件', 文件修改: '📝 修改文件',
+  glob: '📂 查找文件', listfiles: '📂 查找文件', ls: '📂 查找文件',
+}));
+const ACTIONS = new Map(Object.entries({
+  search: '🔍 搜索代码', grep: '🔍 搜索代码',
+  websearch: '🌐 搜索网页', 网页搜索: '🌐 搜索网页', webfetch: '🌐 读取网页',
+}));
 
-export function summarize(input: unknown): string {
-  if (input && typeof input === 'object') {
-    const o = input as Record<string, unknown>;
-    for (const k of ARG_KEYS) if (typeof o[k] === 'string' && o[k]) return clip(oneLine(o[k] as string), 120);
-    try { return clip(oneLine(JSON.stringify(input)), 120); } catch { return ''; }
+function toolStep({ name, input, action }: Extract<AgentEvent, { kind: 'tool' }>): string {
+  // Claude 的 mcp__server__tool 和 Codex 的 server/tool 统一展示，避免不同服务的同名工具合并。
+  const tool = name.replace(/^mcp__(.+?)__/, '$1/');
+  if (/^[\p{L}\p{N}_.-]+\/[\p{L}\p{N}_.-]+$/u.test(tool)) return '🛠️ `' + tool + '`';
+
+  const args = (Array.isArray(input) ? input[0] : input) as Record<string, unknown> | undefined;
+  const path = action?.path ?? args?.file_path ?? args?.filePath ?? args?.path;
+  const file = (label: string, p: unknown) => typeof p === 'string' && p ? label + ' ' + esc(oneLine(p)) : label;
+  const key = (action?.type ?? tool).toLowerCase();
+  const fileAction = FILE_ACTIONS.get(key);
+  if (fileAction) return file(fileAction, path);
+  const label = ACTIONS.get(key);
+  if (label) return label;
+
+  // ACP 的标题可能就是整条命令。没有结构化动作时，只认常见的简单命令，不回显脚本和参数。
+  if (key === 'bash' || key === 'shell' || typeof args?.command === 'string') {
+    const raw = typeof input === 'string' ? input : args?.command;
+    const cmd = typeof raw === 'string' ? raw.trim().replace(/^(?:\S*\/)?(?:ba|z)?sh -l?c (['"])(.*)\1$/s, '$2') : '';
+    if (/^(?:rg\s+--files\b|(?:find|fd|ls)\b)/.test(cmd)) return '📂 查找文件';
+    if (/^(?:rg|grep|git grep)\b/.test(cmd)) return '🔍 搜索代码';
+    if (/^(?:cat|head|tail|nl|sed)\s/.test(cmd)) {
+      const first = cmd.split(/[|;&\n<>]/, 1)[0].trim();
+      const m = first.match(/\s+(?:"([^"$\x60]+)"|'([^']+)'|([^\s'"$\x60]+))$/);
+      const target = m?.[1] ?? m?.[2] ?? m?.[3];
+      // sed 最后一个参数也可能是替换脚本，仅对常见的按行读取展示路径。
+      if (/^sed\s/.test(cmd) && !/^sed -n ['"]?\d+(?:,\d+)?p['"]?\s/.test(first)) return '💻 执行命令 sed';
+      return file('📄 读取文件', target?.startsWith('-') ? undefined : target);
+    }
+    const exe = cmd.match(/^(?:\S*\/)?([a-zA-Z][\w.-]*)(?:\s|$)/)?.[1];
+    return exe ? '💻 执行命令 ' + esc(exe) : '💻 执行命令';
   }
-  return typeof input === 'string' ? clip(oneLine(input), 120) : '';
+  return /^[\w.-]{1,64}$/.test(tool) ? '🛠️ `' + tool + '`' : '🛠️ 调用工具';
 }
-
-/** 工具返回可能自带 ``` —— 不剥掉会把外层代码块提前闭合 */
-const fence = (s: string) => '```\n' + s.replace(/```/g, '') + '\n```';
-
-/**
- * 思考在时间线里当旁白：引用块 + 灰字，跟工具调用区分得开，但**不跟它断开**。
- * 逐行加 `>` —— 跟卡片顶部那句原问题用的是同一个写法，飞书渲染得出来。
- */
-const quote = (s: string) => s.split('\n').map((l) => `> <font color='grey'>${esc(l)}</font>`).join('\n');
 
 export type CardStatus = 'running' | 'done' | 'failed' | 'skipped';
 
@@ -110,7 +111,7 @@ export interface CardInput {
   q: string;
   status: CardStatus;
   text: string;
-  /** 排查过程：思考 + 工具调用 + 工具返回，**按发生的顺序**排成一条时间线 */
+  /** 按调用顺序排列的工具步骤 */
   process: string;
   tools: number;
   /** CC 的 session id —— 贴在卡片最后，方便 --resume 接着问。`codex:` 开头的是 Codex */
@@ -121,8 +122,8 @@ export interface CardInput {
   out?: number;
   /** CardKit 流式卡片（见 KitStream）：config 里开 streaming_mode，跑的时候面板标题不带工具次数 */
   streaming?: boolean;
-  /** 按时间顺序排（机器人的卡片）：过程在上、结论在下。正文怎么取见 CardBuilder.chrono */
-  chrono?: boolean;
+  /** 运行提醒（例如断线），不算工具步骤。 */
+  notice?: string;
   /** 只放正文 + session：不带原问题那行和过程（定时任务 —— 群里看结论就够，过程在网页上；卡片也小） */
   bare?: boolean;
 }
@@ -162,7 +163,15 @@ const mds = (id: string, content: string, extra?: object) =>
 const panel = (title: string, els: unknown[]) => ({
   tag: 'collapsible_panel',
   expanded: false,
-  header: { title: { tag: 'plain_text', content: title } },
+  border: { color: 'grey', corner_radius: '6px' },
+  header: {
+    title: { tag: 'plain_text', content: title },
+    padding: '8px 12px 8px 12px',
+    icon: { tag: 'standard_icon', token: 'down-small-ccm_outlined', color: 'grey', size: '16px 16px' },
+    icon_position: 'right',
+    icon_expanded_angle: -180,
+  },
+  padding: '4px 12px 12px 12px',
   elements: els,
 });
 
@@ -172,40 +181,27 @@ const panel = (title: string, els: unknown[]) => ({
  */
 const STREAMING_CONFIG = { print_frequency_ms: { default: 30 }, print_step: { default: 5 }, print_strategy: 'fast' };
 
-/**
- * 卡片布局（按飞书卡片视觉规范排的层级）：
- *   原问题（引用 + 小一号 + grey）= 次要
- *   正文                            = 唯一焦点
- *   排查过程（折叠）                 = 次要信息收进面板
- *   session（小一号 + grey）         = 最次要
- *
- * 思考和工具调用**不拆两个框**：它们是"看到报错 → 想到查 X → 调 Bash → 返回 → 想到 Y"
- * 这条因果链的两半，拆开就得让读的人自己在脑子里 zip 回去。而且工具返回的原始输出本来
- * 就在这一块里，拆出思考并不是"信号 vs 噪声"，只是随手拆的。
- *
- * 正文和过程由 buildCard 按预算裁好了再传进来，这里只管布局。
- */
+/** 原问题 → 折叠的执行过程 → 结论 → 运行信息。 */
 function assemble(s: CardInput, text: string, process: string): any {
   const { title, template } = titleFor(s.status);
   const elements: unknown[] = s.bare ? [] : [
     { tag: 'markdown', text_size: 'notation', content: `> <font color='grey'>${esc(clip(oneLine(s.q), 240))}</font>` },
   ];
-  // 结论全文直接露出来，过程收进面板想看自己点开
-  elements.push(...mds(BODY_ID, text));
-
-  // 一次工具都没调也有可能 —— 光想了几段就答了。那时候别写"0 次工具调用"。
-  // 流式卡片跑的时候不写次数：次数一变就得整卡重写，正在打的字会被打断（见 KitStream）
-  const counted = s.tools && !(s.streaming && s.status === 'running');
-  if (process) elements.push(panel(counted ? `过程 · ${s.tools} 次工具调用` : '过程', mds(PROC_ID, process, { text_size: 'notation' })));
-
-  // 最底下一行：哪个引擎 · 耗时 · 用量 · session（想接着问的人可以 --resume 它，不用从零重查）
   const end = s.status !== 'running';
+  if (process) {
+    // 跑的时候标题保持不变，CardKit 只更新面板里的文字。
+    const summary = ['执行过程', end && `${s.tools} 步`, end && s.ms != null && `${Math.round(s.ms / 1000)} 秒`];
+    elements.push(panel(summary.filter(Boolean).join(' · '), mds(PROC_ID, process, { text_size: 'notation' })));
+  }
+  elements.push(...mds(BODY_ID, text));
+  if (!s.bare && s.notice) elements.push({ tag: 'markdown', text_size: 'notation', content: esc(clip(oneLine(s.notice), 500)) });
+
   const foot = [
     s.session && (s.session.startsWith('codex:') ? 'Codex' : s.session.startsWith('acp:') ? 'ACP' : 'Claude Code'),
-    end && s.ms && dur(s.ms),
+    end && !process && s.ms && dur(s.ms),
     end && s.ctx && `上下文 ${tok(s.ctx)}`,
     end && s.out && `输出 ${tok(s.out)}`,
-    s.session && 'session ' + s.session.replace(/^(codex|acp):/, ''),
+    s.session && 'session ' + clip(s.session.replace(/^(codex|acp):/, ''), 256),
   ].filter(Boolean).join(' · ');
   if (foot) elements.push({ tag: 'markdown', text_size: 'notation', content: `<font color='grey'>${esc(foot)}</font>` });
 
@@ -214,50 +210,42 @@ function assemble(s: CardInput, text: string, process: string): any {
     config: { update_multi: true, width_mode: 'default', ...(s.streaming ? { streaming_mode: true, streaming_config: STREAMING_CONFIG } : {}) },
     header: {
       title: { tag: 'plain_text', content: title },
-      subtitle: { tag: 'plain_text', content: `${s.who} @你` },
+      subtitle: { tag: 'plain_text', content: `${clip(s.who, 240)} @你` },
       template,
     },
     body: { elements },
   };
 }
 
-/** 除正文和过程之外的固定开销（头部、原问题、session、JSON 结构）—— 实测，不估算 */
-const overhead = (s: CardInput) => bytes(JSON.stringify(assemble(s, '', '')));
+/** 同时检查卡片 JSON 和转义后的请求，给 CardKit 外层字段留出空间。 */
+function fits(card: unknown): boolean {
+  const json = JSON.stringify(card);
+  return bytes(json) <= MAX_BYTES && bytes(JSON.stringify(json)) + 256 <= 30 * 1024;
+}
 
-/**
- * 一张卡片。**预算是抢的，正文优先**：
- *
- *   1. 过程先按自己的上限裁（正文短的时候它也别长成流水账）
- *   2. 一起塞得下就原样出 —— 绝大多数卡片走这条
- *   3. 塞不下：正文先吃满整卡预算，过程吃剩下的；剩不到 MIN_PROCESS_BYTES 就整个撤掉
- *
- * 截断方向跟着状态走：跑的时候看最新，收尾了看结论（system prompt 要求结论在前）。
- */
+/** 过程要么完整展示，要么整个不放。只有正文单独也超限时才裁正文。 */
 export function buildCard(s: CardInput): unknown {
   const tail = s.status === 'running';
   const body = s.text.trim() || (tail ? '_正在处理…_' : '_没有输出_');
-  const raw = s.bare ? '' : s.process.trim();
-  // 机器人的卡片（过程已经是精简版）：过程吃正文剩下的全部，超了丢最老的步骤，跑完也是 —— 最后几步离结论最近
-  const cap = s.chrono ? MAX_BYTES : MAX_PROCESS_BYTES;
-  const procTail = tail || !!s.chrono;
-
-  const card = assemble(s, body, clipBytes(raw, cap, procTail));
-  if (bytes(JSON.stringify(card)) <= MAX_BYTES) return card;
-
-  const room = MAX_BYTES - overhead(s) - 256;
-  const text = clipBytes(body, room, tail);
-  const left = Math.min(cap, room - bytes(text));
-  if (!raw) return assemble(s, text, '');
-  // 撤掉过程但留一句 —— 群里看不到工具痕迹，至少知道它调过 N 次（面板标题里）
-  if (left < MIN_PROCESS_BYTES) return assemble(s, text, "> <font color='grey'>正文较长，过程已省略</font>");
-  // overhead 量的时候没有面板，过程里的换行转义后也变长 —— 超了多少再裁多少。
-  // 一次不一定够：tail 是从下一段开头接上的，两次切点可能落到同一段开头
-  for (let max = left; ; max -= 512) {
-    const fit = assemble(s, text, clipBytes(raw, Math.max(0, max), procTail));
-    const over = bytes(JSON.stringify(fit)) - MAX_BYTES;
-    if (over <= 0 || max <= 0) return fit;
-    max -= over;
+  const process = s.bare ? '' : s.process.trim();
+  if (s.tools && process && bytes(process) <= MAX_BYTES) {
+    const full = assemble(s, body, process);
+    if (fits(full)) return full;
   }
+  const plain = assemble(s, body, '');
+  if (fits(plain)) return plain;
+
+  // 表格拆段和 JSON 转义都会增加字节数，按组装后的大小二分找能保留的正文长度。
+  const buf = Buffer.from(body);
+  let lo = 0, hi = Math.min(buf.length, MAX_BYTES);
+  let best = assemble(s, '…', '');
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const card = assemble(s, clipBytes(buf, mid, tail), '');
+    if (fits(card)) { best = card; lo = mid; }
+    else hi = mid - 1;
+  }
+  return best;
 }
 
 /** 先发出去的那张"我收到了"，让群里不用干等 */
@@ -265,73 +253,88 @@ export function thinkingCard(who: string, q: string): unknown {
   return buildCard({ who, q, status: 'running', text: '', process: '', tools: 0 });
 }
 
+/** 网页只保留最近 400 个事件。预览和重发复用实际作业的卡片，随作业一起释放。 */
+export const liveCards = new WeakMap<Job, CardBuilder>();
+
 /** 事件流 → 卡片内容。web UI 的预览和历史作业重建也用它 */
 export class CardBuilder {
   private committedText = '';
   private partialText = '';
   get text(): string { return this.committedText + this.partialText; }
   set text(value: string) { this.committedText = value; this.partialText = ''; }
-  process = '';
-  tools = 0;
+  private readonly steps: string[] = [];
+  private readonly pending = new Map<string, number>();
+  private thought = false;
+  omitProcess = false;
+  ms?: number;
+  notice = '';
   session?: string;
   readonly usage = new Usage();
-  /**
-   * 按时间顺序（机器人的卡片）：正文只留**最后一段话**。说完一段又接着想 / 调工具，那段就是
-   * "我先看下日志"这种过场话，挪进过程、排在它引出的那次工具调用前面。
-   * 跑的时候分不清哪段是最后一段，所以每段话先进正文，后面又动了手再挪走。
-   */
-  chrono = false;
-  private readonly names = new Map<string, string>();
 
-  /** 一个事件都没产出。`--resume` 到不存在的 session 就是这样：claude 连 init 都不发，直接退出 */
-  get silent(): boolean {
-    return !this.text && !this.process && !this.tools && !this.session;
+  get tools(): number { return this.steps.length; }
+
+  /** 按调用顺序合并连续相同的动作，标题仍按实际调用次数计数。 */
+  get process(): string {
+    if (this.omitProcess) return '';
+    const lines: string[] = [];
+    for (let i = 0; i < this.steps.length;) {
+      const step = this.steps[i];
+      let j = i + 1;
+      while (this.steps[j] === step) j++;
+      lines.push(j - i > 1 ? step + ' × ' + (j - i) : step);
+      i = j;
+    }
+    return lines.join('\n');
   }
 
-  push(ev: AgentEvent): void {
-    if (this.usage.add(ev)) return;
-    if (this.chrono && this.text && (ev.kind === 'thinking' || ev.kind === 'tool' || ev.kind === 'result')) {
-      this.process += this.text;
-      this.text = '';
-    }
+  /** 只思考也说明 session 活着，不能触发缺失 session 的重跑。 */
+  get silent(): boolean {
+    return !this.text && !this.thought && !this.tools && !this.session;
+  }
+
+  /** 返回卡片可见内容是否变化。 */
+  push(ev: AgentEvent): boolean {
+    if (this.usage.add(ev)) return false;
     switch (ev.kind) {
-      case 'init': {
+      case 'init':
         this.session = ev.sessionId;
-        return;
-      }
+        return false;
       case 'text': {
-        if (ev.partial) { this.partialText = ev.text; break; }
+        if (ev.commentary) {
+          const hadPartial = !!this.partialText;
+          this.partialText = '';
+          return hadPartial;
+        }
+        if (ev.partial) { this.partialText = ev.text; return true; }
         this.partialText = '';
         const t = ev.text.trim();
-        if (!t) return;
-        this.text += t + '\n\n';
-        break;
+        if (t) this.text += t + '\n\n';
+        return true;
       }
-      case 'thinking': {
-        const t = ev.text.trim();
-        if (!t) return;
-        // 机器人的卡片每段思考只留开头一行：CC 一次排查能想出几十上百 KB，整卡才 30KB
-        this.process += quote(this.chrono ? clip(oneLine(t), THINK_HEAD) : t) + '\n\n';
-        break;
-      }
-      case 'tool': {
-        this.tools++;
-        this.names.set(ev.id, ev.name);
-        const arg = summarize(ev.input);
-        // 工具名做成飞书的标签，比一行 `**⚙ Bash**` 干净
-        this.process += `<text_tag color='neutral'>${esc(ev.name)}</text_tag>${arg ? ' `' + esc(arg) + '`' : ''}\n\n`;
-        break;
-      }
+      case 'thinking':
+        this.thought = true;
+        if (!ev.notice) return false;
+        this.notice = ev.text;
+        return true;
+      case 'tool':
+        // 又动了工具，前面那段是过场话。原文留在网页作业详情。
+        this.text = '';
+        this.pending.set(ev.id, this.steps.length);
+        this.steps.push(toolStep(ev));
+        return true;
       case 'result': {
-        const t = ev.text.trim();
-        if (!t) return;
-        const who = this.names.get(ev.id);
-        if (ev.isError && who) this.process += `<text_tag color='red'>${esc(who)} 报错</text_tag>\n\n`;
-        if (!this.chrono) this.process += fence(clip(t, MAX_RESULT)) + '\n\n'; // 机器人的卡片不放工具输出，全文在 web UI
-        break;
+        const i = this.pending.get(ev.id);
+        this.pending.delete(ev.id);
+        if (i === undefined || !ev.isError) return false;
+        this.steps[i] += '（失败）';
+        return true;
       }
+      case 'done':
+        // 旧版 Codex 可能没标过场消息的 phase，最终答复以该轮返回的原文为准。
+        if (ev.ok && ev.text.trim() && this.session?.startsWith('codex:')) this.text = ev.text;
+        return false;
       default:
-        return; // done 不进卡片
+        return false;
     }
   }
 }
@@ -343,7 +346,7 @@ export class CardBuilder {
  * 但在 `open()` 之前一个字节都不往群里发。这样调用方可以先看模型到底要干嘛，再决定开不开。
  */
 export class CardStream {
-  protected readonly b = new CardBuilder();
+  readonly builder = new CardBuilder();
   private readonly who: string;
   private readonly q: string;
   private readonly openCard: () => Promise<string>;
@@ -386,12 +389,12 @@ export class CardStream {
 
   /** 这次跑的 CC session —— 记到话题上，下次在同一个话题里追问就接着它 */
   get session(): string | undefined {
-    return this.b.session;
+    return this.builder.session;
   }
 
   /** 一个事件都没产出（见 CardBuilder.silent） */
   get silent(): boolean {
-    return this.b.silent;
+    return this.builder.silent;
   }
 
   /** 开话题。攒着的事件在这一刻一次性推出去。开失败会抛，之后 await 还是同一个错 */
@@ -406,12 +409,7 @@ export class CardStream {
   }
 
   push(ev: AgentEvent): void {
-    const b = this.b;
-    const before = b.text.length + b.process.length + b.tools;
-    b.push(ev);
-    if (b.text.length + b.process.length + b.tools === before) return; // init/done/空事件，不用刷
-    if (!this.opened) return; // 还没开话题，接着攒
-    this.schedule();
+    if (this.builder.push(ev) && this.opened) this.schedule();
   }
 
   private schedule(): void {
@@ -445,27 +443,37 @@ export class CardStream {
 
   /** 这一刻的卡片。顺手记下最胖的一帧 */
   protected frame(status: CardStatus): unknown {
+    const process = this.builder.process;
     const card = buildCard({
       who: this.who, q: this.q, status,
-      text: this.b.text, process: this.b.process,
-      tools: this.b.tools, session: this.b.session, chrono: this.b.chrono,
-      ms: Date.now() - this.t0, ctx: this.b.usage.ctx, out: this.b.usage.out,
+      text: this.builder.text, process,
+      tools: this.builder.tools, session: this.builder.session, notice: this.builder.notice,
+      ms: this.builder.ms, ctx: this.builder.usage.ctx, out: this.builder.usage.out,
       streaming: this.streaming && status === 'running',
     });
     const n = bytes(JSON.stringify(card));
-    if (n > this.peak.bytes) this.peak = { bytes: n, body: bytes(this.b.text), process: bytes(this.b.process) };
+    if (n > this.peak.bytes) this.peak = { bytes: n, body: bytes(this.builder.text), process: bytes(process) };
     return card;
   }
 
-  /** 真的打一次 PATCH。异常在这儿吞掉 —— 刷不上去不该弄死这次运行 */
-  protected async write(status: CardStatus): Promise<void> {
+  /** 飞书可能按渲染后的大小拒收。只在明确超限时去掉过程，原地重试一次。 */
+  private async write(status: CardStatus): Promise<void> {
+    const card = this.frame(status);
     try {
-      await this.update(this.messageId!, this.frame(status));
+      await this.sendFrame(status, card);
       this.error = undefined;
     } catch (e: any) {
+      if (sizeError(e) && parts(card).proc) {
+        this.builder.omitProcess = true;
+        return this.write(status);
+      }
       this.error = e.message;
       console.log(`card update failed: ${e.message}`);
     }
+  }
+
+  protected sendFrame(_status: CardStatus, card: unknown): Promise<void> {
+    return this.update(this.messageId!, card);
   }
 
   /**
@@ -482,8 +490,9 @@ export class CardStream {
   async finish(text: string, ok: boolean): Promise<void> {
     if (!this.messageId) return;
     this.done = true;
+    this.builder.ms = Date.now() - this.t0;
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
-    if (!this.b.text.trim()) this.b.text = text || (ok ? '' : '_中断了，没有输出（看服务端日志）_');
+    if (!this.builder.text.trim()) this.builder.text = text || (ok ? '' : '_中断了，没有输出（看服务端日志）_');
     await this.flush(ok ? 'done' : 'failed');
     this.logPeak();
   }
@@ -553,7 +562,6 @@ export class KitStream extends CardStream {
     this.kit = kit;
     this.send = send;
     this.streaming = true;
-    this.b.chrono = true;
     this.throttle = 400;
   }
 
@@ -572,24 +580,17 @@ export class KitStream extends CardStream {
     await this.flush('running');
   }
 
-  protected override async write(status: CardStatus): Promise<void> {
-    if (this.plain) return super.write(status);
-    const card = this.frame(status);
-    try {
-      if (status !== 'running') { await this.last(card); this.error = undefined; return; }
-      const now = parts(card);
-      if (now.skel !== this.sent.skel) {
-        await this.kit.update(this.entity!, card, ++this.seq);
-      } else {
-        if (now.body !== this.sent.body) await this.type(BODY_ID, now.body);
-        if (now.proc !== this.sent.proc) await this.type(PROC_ID, now.proc);
-      }
-      this.sent = now;
-      this.error = undefined;
-    } catch (e: any) {
-      this.error = e.message;
-      console.log(`card update failed: ${e.message}`);
+  protected override async sendFrame(status: CardStatus, card: unknown): Promise<void> {
+    if (this.plain) return super.sendFrame(status, card);
+    if (status !== 'running') return this.last(card);
+    const now = parts(card);
+    if (now.skel !== this.sent.skel) {
+      await this.kit.update(this.entity!, card, ++this.seq);
+    } else {
+      if (now.body !== this.sent.body) await this.type(BODY_ID, now.body);
+      if (now.proc !== this.sent.proc) await this.type(PROC_ID, now.proc);
     }
+    this.sent = now;
   }
 
   private async type(id: string, content: string): Promise<void> {
@@ -609,7 +610,7 @@ export class KitStream extends CardStream {
         await this.kit.update(this.entity!, card, ++this.seq);
         return;
       } catch (e: any) {
-        if (i >= 2) throw e;
+        if (i >= 2 || sizeError(e)) throw e;
         await sleep(1500);
       }
     }

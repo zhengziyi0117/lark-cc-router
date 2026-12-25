@@ -33,7 +33,7 @@ user / bot        =  入口：开没开、默认模板、会话 → 模板、所
 | `codexApproval` | 跟着沙箱 | Codex 的审批策略（`approvalPolicy`）：`never` 从不申请，沙箱拦下的直接失败；`on-request` 模型觉得需要时申请；`untrusted` 除了安全的只读命令都申请。申请的都交给 Codex 自动审核（`auto_review`，即 Approve for me），飞书里没人点。不填：`workspace-write` 用 `on-request`，别的用 `never`（以前就是这么定死的） |
 | `codexEffort` | 跟随 Codex | 模板的推理强度，可选档位来自 App Server 的 `model/list`，随所选模型变化 |
 | `acpAgent` | ACP 模板跑不了 | 用哪个 ACP harness：顶层 `acp` 表里的名字（设置 → ACP 里登记）。每次作业在项目目录里起一个进程，跑完就关，会话由它自己存盘，追问用 `session/load` 接回。不提供文件 / 终端给它，它用自己的工具。0.2.20 写在模板上的 `acpCommand` 加载时自动登记成 harness |
-| `acpMode` | 认得的安全模式 | ACP 的权限就是它自己的会话模式：填它报的模式 id（设置里从检测到的列表里选，带它自己的说明），比如 cxb 的 `plan` / `smart_approval` / `full_access`。不填**不跟它的默认**（cxb 默认的 `smart_approval` 实测不问就建文件），用认得的「改东西先问」的模式 `default` / `plan`；都没有才用它的默认，并在卡片过程里提示管不到。它来问的（模式没放行的）飞书里没人点：读文件 / 搜索 / 查网页放行，其余拒绝。0.2.20 的三档 `acpPermission` 加载时去掉 |
+| `acpMode` | 认得的安全模式 | ACP 的权限就是它自己的会话模式：填它报的模式 id（设置里从检测到的列表里选，带它自己的说明），比如 cxb 的 `plan` / `smart_approval` / `full_access`。不填**不跟它的默认**（cxb 默认的 `smart_approval` 实测不问就建文件），用认得的「改东西先问」的模式 `default` / `plan`；都没有才用它的默认，并在卡片的运行提醒里说明权限限制。它来问的（模式没放行的）飞书里没人点：读文件 / 搜索 / 查网页放行，其余拒绝。0.2.20 的三档 `acpPermission` 加载时去掉 |
 | `acpEffort` | 跟它的默认 | ACP 推理强度：它报的 `thought_level` 配置项的值（cxb 的 Reasoning、agy 的 Thinking Level），没报这项的 harness 设了会报错 |
 | `permissionMode` | `auto` | `claude --permission-mode` 的原值：`plan`（只读规划）、`manual`（都要人批）、`dontAsk`（没预先放行的拒绝）、`acceptEdits`（自动批改文件）、`auto`（分类器审核）、`bypassPermissions`（全放开）。飞书里没人点，要人批的一律当拒绝。这是安全边界，不是建议 |
 
@@ -81,7 +81,7 @@ Codex App Server 使用本机 Codex CLI 的登录、模型来源和 MCP 配置�
 - 429、5xx、连不上：第二次重试还不行再换
 - 最后一个来源不换，交给 claude 自己重试，报错照常收尾
 
-换的时候前一个已经动过手（说过话 / 调过工具），就 `--resume` 它的 session 接着做；没动过就原样重来。卡片的过程里留一行「API「A」限流了，换「B」接着跑」；claude 补的那条「API Error: …」不进卡片。出过事的来源歇 15 分钟，这期间排到最后。
+换的时候前一个已经动过手（说过话 / 调过工具），就 `--resume` 它的 session 接着做；没动过就原样重来。卡片的运行提醒里留一行「API「A」限流了，换「B」接着跑」；claude 补的那条「API Error: …」不进卡片。出过事的来源歇 15 分钟，这期间排到最后。
 
 模板的 `api` 固定用某一个时，只用它、不换。一个来源都没配就跟 `~/.claude/settings.json` 走（那边没配网关就是订阅登录）。老的顶层 `gateway` 和模板各自的 `gateway` 加载时迁成这张表（见下面「老格式迁移」）。
 

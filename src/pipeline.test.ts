@@ -18,6 +18,7 @@ import type { Config, Scope } from './config.ts';
 import { Db } from './db.ts';
 import { Pool } from './store.ts';
 import { resending, snapshot } from './bus.ts';
+import { cardForJob } from './web-jobs.ts';
 
 const ME = 'ou_me';
 const cfg = { me: ME, self: false };
@@ -177,6 +178,27 @@ const withJudge = <T extends Config>(c: T): T => {
 const untilAborted = (o: RunOptions) => new Promise<RunResult>((r) =>
   o.signal!.addEventListener('abort', () => r({ text: '', ok: false }), { once: true }));
 const tick = () => new Promise((r) => setTimeout(r, 5));
+
+test('长任务两种入口的卡片和预览一致，网页最多保留 400 个事件也不丢步骤', async () => {
+  for (const mode of ['user', 'bot'] as const) {
+    const f = fake(async o => {
+      emit(o, { kind: 'init', sessionId: 'codex:s' }, { kind: 'tool', id: 'a', name: 'Read', input: { path: 'src/A.java' } });
+      for (let i = 0; i < 201; i++) emit(o, { kind: 'tool', id: String(i), name: 'Grep' },
+        { kind: 'result', id: String(i), isError: false, text: '原始输出' });
+      emit(o, { kind: 'text', text: '过场', commentary: true }, { kind: 'text', text: '结论' });
+      return { ok: true, text: '结论' };
+    });
+    const id = 'om_long_' + mode;
+    let sent: unknown;
+    f.deps.updateCard = f.deps.kit.update = async (_id, card) => { sent = card; };
+    await investigate(testCfg('oc_1'), new Pool(1), tmpDb(), msg({ message_id: id }), f.deps, mode);
+    const job = snapshot().find(j => j.id === id)!;
+    assert.equal(job.events.length, 400);
+    assert.deepEqual(cardForJob(job, 'done'), sent);
+    assert.match(JSON.stringify(sent), /执行过程 · 202 步.*读取文件 src\/A.java.*搜索代码 × 201.*结论/);
+    assert.doesNotMatch(JSON.stringify(sent), /原始输出|过场/);
+  }
+});
 
 test('判了 SKIP：群里一个字节都不发，库里记 skipped', async () => {
   const db = tmpDb();

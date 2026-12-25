@@ -5,7 +5,7 @@ import type { Criteria } from './judge.ts';
 import { Usage } from './agent.ts';
 import type { Pool } from './store.ts';
 import { startJob, pushEvent, finishJob, markPosted, setReason, advance } from './bus.ts';
-import { CardBuilder, CardStream, buildCard, thinkingCard } from './card.ts';
+import { CardBuilder, CardStream, buildCard, liveCards, thinkingCard } from './card.ts';
 import type { Db } from './db.ts';
 import { promptFor, resolveChat, scopeOf, type Config, type ModeName, type Schedule, type Scope } from './config.ts';
 import { REAL, botDeps, checkHealth, decide, log, profileOf, rememberThread, runOnApis, type Deps } from './job-runtime.ts';
@@ -54,7 +54,7 @@ export function runTest(
   const quiet = !!o.resume && !o.replyTo;
   const original = o.replyTo ? db.get(o.replyTo) : undefined;
   const { ac, stop, settle } = registerTask(id);
-  startJob({ id, chatId: o.chatId, who, q: o.prompt, project, profile, test: true, mode: o.mode, session: o.resume,
+  const job = startJob({ id, chatId: o.chatId, who, q: o.prompt, project, profile, test: true, mode: o.mode, session: o.resume,
     reply: !!o.replyTo, replyTo: o.replyTo, bot: original?.bot, oncall: original?.oncall, quiet });
   log(`test ${id}: ${o.prompt.slice(0, 60)} @ ${project}${o.resume ? ` (resume ${o.resume.slice(0, 8)})` : ''}`);
   // 网页上接着问、要回飞书：以原入口的身份回在原消息底下（群里进原话题，私聊是引用），跟「重发到飞书」一个走法。
@@ -69,6 +69,7 @@ export function runTest(
     if (!cfg.me) throw new Error('飞书还没登录（lark-cli），认不出你是谁');
     return deps.sendCard(cfg.me, thinkingCard(who, o.prompt));
   }, who, o.prompt, deps.updateCard);
+  if (stream) liveCards.set(job, stream.builder);
   void (async () => {
     advance(id, 'queued');
     const acquired = await pool.acquire(ac.signal);
@@ -171,7 +172,6 @@ export function runSchedule(cfg: Config, pool: Pool, db: Db, s: Schedule, fixed?
   log(`定时「${s.name}」${id} @ ${project || '（没配项目）'}`);
   // 事件攒在这儿，跑完拼成卡片一次发出去（跟 web 上「重发到飞书」拼的是同一个 buildCard）
   const b = new CardBuilder();
-  b.chrono = mode === 'bot';
 
   void (async () => {
     let text = '', error: string | undefined, sendError: string | undefined, session: string | undefined, cardId: string | undefined;
@@ -235,7 +235,7 @@ export function runSchedule(cfg: Config, pool: Pool, db: Db, s: Schedule, fixed?
         if (!b.text.trim()) b.text = text || (error ? `_${error}_` : '');
         cardId = await deps.sendCard(chatId || sc.me, buildCard({
           who: title, q: prompt, status: error ? 'failed' : 'done',
-          text: b.text, process: b.process, tools: b.tools, session: b.session, chrono: b.chrono, bare: true,
+          text: b.text, process: '', tools: 0, session: b.session, bare: true,
         }));
         if (!cardId) throw new Error('飞书没有返回消息 ID');
         db.setCard(id, cardId);

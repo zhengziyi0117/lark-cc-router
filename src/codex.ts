@@ -229,17 +229,24 @@ export async function updateCodexSettings(body: any) {
   throw new Error('无效的 Codex 配置项');
 }
 
-function toolItem(i: any): { name: string; input: unknown; output: string } | undefined {
+function toolItem(i: any): { call: Extract<AgentEvent, { kind: 'tool' }>; output: string } | undefined {
+  const call = { kind: 'tool' as const, id: i.id };
   switch (i.type) {
-    case 'commandExecution': return { name: 'Shell', input: i.command, output: i.aggregatedOutput ?? '' };
-    case 'mcpToolCall': return { name: i.server + '/' + i.tool, input: i.arguments,
+    case 'commandExecution': {
+      const a = i.commandActions?.find((x: any) => x.type !== 'unknown');
+      return { call: { ...call, name: 'Shell', input: i.command, ...(a && { action: { type: a.type, path: a.path } }) }, output: i.aggregatedOutput ?? '' };
+    }
+    case 'mcpToolCall': return { call: { ...call, name: i.server + '/' + i.tool, input: i.arguments },
       output: i.error?.message || (i.result?.content ?? []).map((b: any) => b?.text ?? '').join('\n') };
-    case 'fileChange': return { name: '文件修改', input: i.changes, output: i.status };
-    case 'webSearch': return { name: '网页搜索', input: i.query, output: '' };
+    case 'fileChange': return { call: { ...call, name: '文件修改', input: i.changes }, output: i.status };
+    case 'webSearch': return { call: { ...call, name: '网页搜索', input: i.query }, output: '' };
   }
 }
 
 const toolFailed = (i: any) => ['failed', 'declined'].includes(i.status) || !!i.error || !!i.exitCode;
+const agentMessage = (i: any): AgentEvent => ({
+  kind: 'text', itemId: i.id, text: i.text, ...(i.phase === 'commentary' && { commentary: true }),
+});
 
 /** 只读指定线程。运行中的作业用内存事件，不恢复、订阅或打断线程。 */
 export async function readCodexTranscript(session: string, expectedCwd?: string): Promise<{ cwd?: string; turns: Turn[] } | undefined> {
@@ -273,12 +280,12 @@ export async function readCodexTranscript(session: string, expectedCwd?: string)
       for (const i of turn.items) {
         const started = i.startedAtMs ?? t;
         const at = i.completedAtMs ?? started;
-        if (i.type === 'agentMessage') events.push({ kind: 'text', itemId: i.id, text: i.text, t: at });
+        if (i.type === 'agentMessage') events.push({ ...agentMessage(i), t: at });
         else if (i.type === 'reasoning' && i.summary?.length) events.push({ kind: 'thinking', text: i.summary.join('\n'), t: at });
         else {
           const tool = toolItem(i);
           if (!tool) continue;
-          events.push({ kind: 'tool', id: i.id, name: tool.name, input: tool.input, t: started });
+          events.push({ ...tool.call, t: started });
           if (i.status !== 'inProgress') events.push({ kind: 'result', id: i.id, text: tool.output.slice(0, 20_000), isError: toolFailed(i), t: at });
         }
       }
@@ -298,6 +305,7 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
   let owned = false, subscribed = false, submitted = false, ended = false;
   let text = '', error: string | undefined, ok = false;
   let partial = '', itemId = '', lastMessage = '';
+  let commentaryId: string | undefined;
   /** 线程累计输出在这一轮开始前是多少：total 是整个线程的，减掉它才是这一轮的 */
   let outBase: number | undefined;
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -325,15 +333,17 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
       partial += p.delta;
       flushTimer ??= setTimeout(() => {
         flushTimer = undefined;
-        emit({ kind: 'text', text: partial, itemId, partial: true });
+        emit({ kind: 'text', text: partial, itemId, partial: true, ...(itemId === commentaryId && { commentary: true }) });
       }, 80);
     } else if (method === 'item/started' || method === 'item/completed') {
       const i = p.item;
       const end = method === 'item/completed';
-      if (end && i.type === 'agentMessage') {
+      if (!end && i.type === 'agentMessage' && i.phase === 'commentary') {
+        commentaryId = i.id;
+      } else if (end && i.type === 'agentMessage') {
         clearTimeout(flushTimer); flushTimer = undefined;
         text = i.text; partial = ''; lastMessage = i.id;
-        emit({ kind: 'text', text, itemId: i.id });
+        emit(agentMessage(i));
       } else if (end && i.type === 'reasoning' && i.summary?.length) {
         emit({ kind: 'thinking', text: i.summary.join('\n') });
       } else {
@@ -341,7 +351,7 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
         if (!tool) return;
         if (!tools.has(i.id)) {
           tools.add(i.id);
-          emit({ kind: 'tool', id: i.id, name: tool.name, input: tool.input });
+          emit(tool.call);
         }
         if (end) emit({ kind: 'result', id: i.id, text: tool.output, isError: toolFailed(i) });
       }
@@ -448,7 +458,7 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
         if (attempt >= 2) throw e;
         subscribed = false;
         completion = Promise.withResolvers<Error | void>();
-        if (turn) emit({ kind: 'thinking', text: 'Codex 连接中断，正在重连…' });
+        if (turn) emit({ kind: 'thinking', notice: true, text: 'Codex 连接中断，已发起重连。' });
         if (!server) status = { state: 'reconnecting', since: Date.now() };
         await delay(attempt ? 1_000 : 250, undefined, { signal: o.signal });
       } finally {
@@ -457,7 +467,7 @@ export async function runCodex(o: RunOptions, opts: CodexOptions): Promise<RunRe
     }
   } catch (e: any) {
     if (!ended && !o.signal?.aborted && submitted && (turn || e instanceof ConnectionLost)) {
-      emit({ kind: 'thinking', text: 'Codex 连接中断后未能确认执行结果，未自动重跑。请先核对已执行的操作。' });
+      emit({ kind: 'thinking', notice: true, text: 'Codex 连接中断后未能确认执行结果，未自动重跑。请先核对已执行的操作。' });
     }
     finish(false, e?.message || 'Codex 已中断');
   } finally {

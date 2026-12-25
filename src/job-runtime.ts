@@ -130,7 +130,7 @@ export async function runOnApis(cfg: Scope, chatId: string, o: Omit<RunOptions, 
     resting.set(api.name, Date.now() + REST_MS);
     const note = `API「${api.name}」${what(bad)}，换「${next.name}」接着跑`;
     log(note);
-    o.onEvent?.({ kind: 'thinking', text: note });
+    o.onEvent?.({ kind: 'thinking', notice: true, text: note });
     if (moved && session) { resume = session; prompt = CONTINUE; }
   }
 }

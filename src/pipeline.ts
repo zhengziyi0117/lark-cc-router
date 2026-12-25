@@ -5,7 +5,7 @@ import { callDecisionApi, callJudge, judgeInput, DECISION_CN, type Verdict } fro
 import { readTranscript, Usage, type AgentEvent } from './agent.ts';
 import type { Pool } from './store.ts';
 import { startJob, pushEvent, finishJob, markPosted, setReason, advance, resending } from './bus.ts';
-import { CardStream, KitStream, buildCard, thinkingCard } from './card.ts';
+import { CardStream, KitStream, buildCard, liveCards, thinkingCard } from './card.ts';
 import type { Db } from './db.ts';
 import { botOwns, expandProject, isOn, promptFor, resolveChat, scopeOf, type Agent, type Config, type ModeName, type Resolved, type Scope } from './config.ts';
 import { REAL, botDeps, oncallDeps, checkHealth, codexProfile, decide, log, profileOf, rememberThread, runOnApis, type Deps } from './job-runtime.ts';
@@ -459,7 +459,7 @@ export async function investigate(cfg: Scope, pool: Pool, db: Db, m: Message, de
     cleanup();
   };
   running.add(entry);
-  startJob({ id: m.message_id, chatId: m.chat_id, who, q, project, profile, mode, session: resume, oncall: m.oncall, bot: m.bot });
+  const job = startJob({ id: m.message_id, chatId: m.chat_id, who, q, project, profile, mode, session: resume, oncall: m.oncall, bot: m.bot });
   if (!project) {
     log(`skip ${m.message_id}：模板「${profile.template}」没配项目`);
     return failBeforeRun('模板没配项目');
@@ -540,6 +540,7 @@ export async function investigate(cfg: Scope, pool: Pool, db: Db, m: Message, de
   const stream = isBot
     ? new KitStream(deps.kit, reply, who, q, deps.updateCard)
     : new CardStream(() => reply(thinkingCard(who, q)), who, q, deps.updateCard);
+  liveCards.set(job, stream.builder);
 
   let opening = false;
   /** 话题 → session 的映射写完了没有。收尾前要等它，接棒的才查得到 */
@@ -765,7 +766,7 @@ export async function rerunMessage(cfg: Config, pool: Pool, db: Db, msgId: strin
 export async function closeOrphans(db: Db, mode: ModeName, fixed?: Deps): Promise<void> {
   for (const o of db.orphans) {
     const deps = fixed ?? (mode === 'bot' ? botDeps(o.bot) : REAL);
-    const card = buildCard({ who: o.who, q: o.q, status: 'failed', text: SHUTDOWN.note, process: '', tools: 0, session: o.session, chrono: mode === 'bot' });
+    const card = buildCard({ who: o.who, q: o.q, status: 'failed', text: SHUTDOWN.note, process: '', tools: 0, session: o.session });
     try {
       if (o.entity) {
         // 流式卡片的 sequence 要比上回用过的都大，上回用到几不知道（每次跑从 1 数起）：拿秒级时间戳，远大于一次跑的计数

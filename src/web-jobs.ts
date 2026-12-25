@@ -2,7 +2,7 @@ import type { ServerResponse } from 'node:http';
 import { existsSync } from 'node:fs';
 import { botAs, fetchMessage, replyCard, sendCard, threadIdOf } from './lark.ts';
 import { snapshot, broadcast, finishJob, markSeen, resending, type Job } from './bus.ts';
-import { CardBuilder, buildCard, type CardStatus } from './card.ts';
+import { CardBuilder, buildCard, liveCards, type CardStatus } from './card.ts';
 import type { Handled, HistoryFilter } from './db.ts';
 import type { Dbs } from './web.ts';
 import { canResume, sameThreadProfile, sessionScope, runTest, rerunMessage, judgeFor, stopJob, log, rememberThread } from './pipeline.ts';
@@ -44,15 +44,16 @@ function jobFromRow(h: Handled, mode: ModeName): Job {
 
 /** 把作业的事件流重新折成卡片 —— 跟群里真实发的走同一个 buildCard，预览不会漂移 */
 export function cardForJob(job: Job, status: CardStatus): unknown {
-  const b = new CardBuilder();
-  b.chrono = job.mode === 'bot';
-  for (const ev of job.events) b.push(ev);
-  if (!b.text.trim() && job.answer) b.text = job.answer;
+  let b = liveCards.get(job);
+  if (!b) {
+    b = new CardBuilder();
+    for (const ev of job.events) b.push(ev);
+  }
   return buildCard({
     who: job.cron ? `定时 · ${job.who}` : job.who, q: job.q, status,   // 跟定时任务第一次发的那张一个标题
     // 重启后从库里读回来的作业没有事件，session 只剩 job 上那个
-    text: b.text, process: b.process, tools: b.tools, session: b.session || job.session, chrono: b.chrono,
-    ms: job.endedAt && job.endedAt - job.startedAt, ctx: b.usage.ctx || job.ctx, out: b.usage.out || job.out,
+    text: b.text.trim() ? b.text : job.answer ?? '', process: b.process, tools: b.tools, session: b.session || job.session, notice: b.notice,
+    ms: b.ms ?? (job.endedAt && job.endedAt - job.startedAt), ctx: b.usage.ctx || job.ctx, out: b.usage.out || job.out,
     bare: !!job.cron,   // 定时任务只放正文，跟第一次发的一样
   });
 }

@@ -163,7 +163,8 @@ export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult
       thought += u.content?.text ?? '';
     } else if (k === 'tool_call') {
       if (msg) nextSeg();
-      emit({ kind: 'tool', id: u.toolCallId, name: u.title || u.kind || 'tool', input: u.rawInput });
+      emit({ kind: 'tool', id: u.toolCallId, name: u.title || u.kind || 'tool', input: u.rawInput,
+        ...(['read', 'edit', 'search'].includes(u.kind) && { action: { type: u.kind, path: u.locations?.[0]?.path } }) });
       if (/completed|failed/.test(u.status ?? '')) update({ ...u, sessionUpdate: 'tool_call_update' });
     } else if (k === 'tool_call_update' && /completed|failed/.test(u.status ?? '') && !ended.has(u.toolCallId)) {
       ended.add(u.toolCallId);
@@ -236,7 +237,7 @@ export async function runAcp(o: RunOptions, opts: AcpOptions): Promise<RunResult
       await call('session/set_config_option', { sessionId, configId: opt.id, value: opts.effort });
     }
     emit({ kind: 'init', sessionId: 'acp:' + sessionId, cwd, model, permission: actualMode });
-    if (!mode) emit({ kind: 'thinking', text: `模板没选模式，它也没有认得的安全模式，用的是它自己的默认（${current ?? '未知'}）：它不来问就直接做的操作管不到` });
+    if (!mode) emit({ kind: 'thinking', notice: true, text: `模板没选模式，它也没有认得的安全模式，用的是它自己的默认（${current ?? '未知'}）：它不来问就直接做的操作管不到` });
 
     const text = !opts.resume && o.systemPrompt.trim() ? `${o.systemPrompt.trim()}\n\n---\n\n${o.prompt}` : o.prompt;
     const images = caps.promptCapabilities?.image ? (opts.images ?? []).flatMap((p) => {

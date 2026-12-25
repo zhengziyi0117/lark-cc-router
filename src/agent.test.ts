@@ -61,7 +61,7 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
       case 'turn/steer': {
         assert.equal(p.expectedTurnId, turnId);
         reply({ turnId });
-        const item = { id: 'cmd', type: 'commandExecution', command: 'pwd' };
+        const item = { id: 'cmd', type: 'commandExecution', command: 'cat src/A.java', commandActions: [{ type: 'read', path: 'src/A.java' }] };
         notify('item/started', { item });
         notify('item/completed', { item: { ...item, exitCode: 0, aggregatedOutput: '/project' } });
         notify('item/completed', { item: { type: 'agentMessage', id: 'a', text: '结论' } });
@@ -107,6 +107,7 @@ test('复用已有 Codex App Server，断线后重新连接', { timeout: 10_000 
   const usage = new Usage();
   events.forEach(e => usage.add(e));
   assert.deepEqual([usage.ctx, usage.out], [6000, 150], '上下文取最后一次调模型的，输出只算这一轮');
+  assert.deepEqual(events[2], { kind: 'tool', name: 'Shell', id: 'cmd', input: 'cat src/A.java', action: { type: 'read', path: 'src/A.java' } });
   assert.deepEqual(events[3], { kind: 'result', id: 'cmd', text: '/project', isError: false });
   const before = messages.length;
   const tx = await readCodexTranscript(result.sessionId!, dir);

@@ -408,11 +408,11 @@ pre{margin:6px 0 0;padding:8px 12px;background:var(--sunk);border:1px solid var(
 .fb .md th,.fb .md td{border-color:#DEE0E3}
 .fb .md th{background:#F5F6F7}
 .fpanel{border:1px solid #DEE0E3;border-radius:6px;overflow:hidden}
-.fpanel>summary{background:#F7F8FA;padding:9px 12px;font-size:13px;color:#1F2329;cursor:pointer;list-style:none}
+.fpanel>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;font-size:14px;color:#646A73;cursor:pointer;list-style:none}
 .fpanel>summary::-webkit-details-marker{display:none}
-.fpanel>summary::before{content:"▸ ";color:#8F959E}
-.fpanel[open]>summary::before{content:"▾ "}
-.fpanel .fbody{padding:12px;border-top:1px solid #DEE0E3}
+.fpanel>summary::after{content:"";flex:none;width:8px;height:8px;margin:0 4px 4px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.fpanel[open]>summary::after{margin:4px 4px 0;transform:rotate(225deg)}
+.fpanel .fbody{padding:4px 12px 12px;line-height:1.9}
 .fpanel .fbody>*+*{margin-top:10px}
 .fraw{margin-top:14px;max-width:44rem}
 
