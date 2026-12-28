@@ -6,7 +6,7 @@ import { claudeDir } from './bins.ts';
 import { resolve } from 'node:path';
 import { botAs, botChats, botIdentity, botInChat, chatActivity, larkApps, listChats, lookupChat, mainApp, botConnections, type Chat } from './lark.ts';
 import { subscribe, broadcast } from './bus.ts';
-import { json, withHistory, card, see, run, rerun, stop, judge, resend, stats, history } from './web-jobs.ts';
+import { json, withHistory, jobPage, card, see, run, rerun, stop, judge, resend, stats, history } from './web-jobs.ts';
 export { cardForJob, see } from './web-jobs.ts';
 import { readCodexTranscript, codexStatus } from './codex.ts';
 import { acpStatus } from './acp.ts';
@@ -85,6 +85,7 @@ async function handle(req: any, res: ServerResponse, cfg: Config, db: Dbs, pool:
   if (path === '/api/projects') return void json(res, 200, { workspaces: workspaceList(), canPick: !!pickFolder, home: homedir() });
   if (path === '/api/pick-folder' && post && pickFolder) return void json(res, 200, { path: await pickFolder() });
   if (path.startsWith('/api/card/')) return void card(url, res, db);
+  if (path === '/api/jobs' && post) return jobPage(await readBody(req), res, db);
   if (path === '/api/stats') return void stats(url.searchParams, res, db);
   if (path === '/api/history') return void history(url.searchParams, res, db);
   if (path === '/api/health') return void json(res, 200, health(cfg, db));
@@ -264,7 +265,7 @@ function sse(res: ServerResponse, cfg: Config, db: Dbs): void {
   const send = (m: unknown) => res.write(`data: ${JSON.stringify(m)}\n\n`);
 
   const off = subscribe(send);
-  send({ type: 'snapshot', jobs: withHistory(db) });
+  send({ type: 'snapshot', ...withHistory(db) });
   send({ type: 'config', config: editorConfig(cfg) });
   res.on('close', off);
 }

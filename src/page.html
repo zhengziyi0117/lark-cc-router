@@ -147,36 +147,62 @@ code,.mono{font-family:var(--mono);font-size:.92em}
 .scheds .warn{display:block;margin:4px 0 0}
 
 /* 中栏 */
-.ghead{padding:14px 16px;border-bottom:1px solid var(--line);background:var(--bg)}
+.ghead{padding:12px 14px;min-height:0;overflow:auto;border-bottom:1px solid var(--line);background:var(--bg)}
 .ghead .row2{gap:10px}
 .ghead h2{margin:0;font:500 17px/1.3 var(--serif);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ghead .sub{display:flex;align-items:center;gap:4px;color:var(--ink-3);font-size:12px;margin-top:2px;min-width:0}
 .ghead .sub>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .jrow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px}
-.jfilter{width:fit-content}
+.jfilter{max-width:100%}
+.jfilter button{min-width:0}
+.jrow .seg button{padding-inline:5px}
+.jpager{flex:none;display:flex;gap:5px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);
+  padding:8px 10px;font-size:12px;color:var(--ink-2);white-space:nowrap}
+.jpager button{padding:4px 6px}
+.jpager input{width:4.2em;padding:4px 2px;text-align:center;font-variant-numeric:tabular-nums}
+.jpager label{display:flex;gap:4px;align-items:center}
+.jpager span{color:var(--ink-3)}
+.mid{container-type:inline-size}
+@container (width < 270px){
+  .jpager{padding-inline:6px;gap:2px}
+  .jpager button{font-size:0;width:26px}
+  .jpager button::before{font:18px/1 var(--sans)}
+  #jprev::before{content:"‹"}
+  #jnext::before{content:"›"}
+  .jrow .seg button{font-size:11px;padding-inline:3px}
+  .mid .ghead{padding-inline:8px}
+}
 .chipbtn.fail{color:var(--bad);border-color:var(--bad)}
 .jline .pill,.jline .tag,.jmeta .pill,.jtrial{cursor:pointer}
 .tag{font-size:11px;padding:1px 8px;border-radius:6px;background:var(--skip-w);color:var(--skip);max-width:100%;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tag.off{background:var(--bad-w);color:var(--bad)}
 
-.jobs{list-style:none;margin:0;padding:6px 0}
-.jobs li{padding:12px 14px;margin:2px 8px;border:1px solid transparent;border-radius:var(--r);cursor:pointer;position:relative}
+.jobs{flex:1;min-height:60px;overflow:hidden;list-style:none;margin:0;padding:0;display:grid;grid-auto-rows:calc(100% / var(--size,1))}
+.jobs li{container:job / size;padding:6px 10px;margin:2px 8px;border:1px solid transparent;border-radius:var(--r);cursor:pointer;position:relative;
+  display:flex;flex-direction:column;justify-content:center;gap:3px;overflow:hidden}
 .jobs li:hover{background:var(--sunk)}
 .jobs li.sel{background:var(--surface);border-color:var(--line);box-shadow:var(--sh)}
-.jline{display:flex;align-items:center;gap:8px}
-.jtime{margin-left:auto;color:var(--ink-3);font:11px var(--mono)}
-.jq{margin:6px 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
-  line-height:1.45;font-size:13px}
-.jmeta{color:var(--ink-3);font-size:12px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.jmeta+.jmeta{margin-top:4px}
-.jwhere{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}   /* 认不出的会话只剩一长串 oc_ id */
+.jline,.jmeta{display:flex;align-items:center;gap:6px}
+.jtime{margin-left:auto;color:var(--ink-3);font:11px var(--mono);white-space:nowrap}
+.jq,.jlast,.jans,.jmeta span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jq,.jlast{line-height:1.45;font-size:13px}
+@container job (height >= 134px){
+  .jobs li:not(:has(.jlast)) .jq{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+}
+.jlast{color:var(--ink-2)}
+.jans,.jmeta{color:var(--ink-3);font-size:12px}
+.jmeta .pill{max-width:60%}
+@container job (height < 132px){.jlast+.jans{display:none}}
+@container job (height < 108px){.jmeta+.jmeta{display:none}}
+@container job (height < 86px){.jans,.jlast{display:none}}
+@container job (height < 64px){.jmeta,.je-s{display:none}}
 .pill{font-size:11px;font-weight:600;padding:1.5px 8px;border-radius:6px;background:var(--skip-w);color:var(--skip);flex:none}
 .pill.running{background:var(--run-w);color:var(--run)}
 .pill.done{background:var(--ok-w);color:var(--ok)}
 .pill.failed{background:var(--bad-w);color:var(--bad)}
 /* 空列表别用普通条目的样式（它还能 hover、还有手型），单独一套 */
-.jobs li.jempty{padding:34px 22px;text-align:center;cursor:default;border-bottom:none}
+.jobs li.jempty{grid-row:1/span var(--size,1);padding:6px 12px;justify-content:flex-start;padding-top:min(32px,4vh);text-align:center;cursor:default;border-bottom:none}
 .jobs li.jempty:hover{background:none}
 .je-t{font-size:13px;color:var(--ink-2)}
 .je-s{font-size:12px;color:var(--ink-3);margin-top:4px;line-height:1.5}
@@ -386,8 +412,7 @@ pre{margin:6px 0 0;padding:8px 12px;background:var(--sunk);border:1px solid var(
 .uctx[open]{background:var(--sunk);border:1px solid var(--line);border-radius:var(--r);padding:8px 12px;max-height:22rem;overflow:auto}
 .uctx>.note{margin:6px 0 0}
 .jsearch{flex:none;padding:8px 14px;border-bottom:1px solid var(--line)}
-.jlast{color:var(--ink-2);font-size:13px;margin:-2px 0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jans{color:var(--ink-3);font-size:12px;margin:0 0 6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+
 
 /* 飞书卡片预览（永远浅色：真卡片就是浅的） */
 .chatbg{background:#F2F3F5;border-radius:var(--r);padding:22px;max-width:44rem}
@@ -693,7 +718,7 @@ button.link:hover,.hint a:hover{background:none;color:var(--ink);text-decoration
   .stage{grid-template-columns:13rem 1fr;grid-template-rows:auto 1fr}
   .stage-grip{display:none}
   .col.rail{grid-row:1/3}
-  .col.mid{grid-column:2;grid-row:1;max-height:42vh;border-left:none;border-bottom:1px solid var(--line)}
+  .col.mid{grid-column:2;grid-row:1;height:44vh;border-left:none;border-bottom:1px solid var(--line)}
   .col.main{grid-column:2;grid-row:2}
   .fld{grid-template-columns:1fr}
   .setpage{grid-template-columns:1fr;grid-template-rows:auto 1fr}
@@ -706,7 +731,7 @@ button.link:hover,.hint a:hover{background:none;color:var(--ink);text-decoration
 @media(max-width:700px){
   .stage{grid-template-columns:1fr;grid-template-rows:auto auto 1fr}
   .col.rail{grid-row:1;max-height:30vh;border-bottom:1px solid var(--line)}
-  .col.mid{grid-column:1;grid-row:2;max-height:32vh}
+  .col.mid{grid-column:1;grid-row:2;height:40vh}
   .col.main{grid-column:1;grid-row:3}
   .trace{padding-left:52px}.trace::before{left:37px}.ev::before{left:-19px}.at{display:none}
   .side{display:none}
@@ -742,8 +767,14 @@ button.link:hover,.hint a:hover{background:none;color:var(--ink);text-decoration
 
   <section class="col mid">
     <div class="ghead" id="ghead"></div>
-    <div class="jsearch"><input id="jsearch" type="search" placeholder="搜问题 / 结论，#定时 只搜标签"></div>
-    <div class="scroll"><ul class="jobs" id="jobs"></ul></div>
+    <div class="jsearch"><input id="jsearch" type="search" maxlength="500" aria-label="搜索全部历史作业" placeholder="搜全部历史，#定时 只搜标签"></div>
+    <ul class="jobs" id="jobs"></ul>
+    <nav class="jpager" aria-label="作业分页">
+      <span id="jcount" aria-live="polite" title="同一会话的追问合并为一组"></span>
+      <button id="jprev" aria-label="上一页" disabled>上一页</button>
+      <label><input id="jpage" aria-label="跳到第几页" title="输入页码，回车跳转" inputmode="numeric" value="1"><span id="jpages"></span></label>
+      <button id="jnext" aria-label="下一页" disabled>下一页</button>
+    </nav>
   </section>
 
   <section class="col main">
@@ -860,7 +891,7 @@ const STATUS_CN = { running: '处理中', done: '完成', failed: '中断', skip
 const ARG_KEYS = ['command', 'file_path', 'path', 'pattern', 'query', 'url', 'prompt', 'description', 'skill'];
 const TPL_COLOR = { blue: '#3370FF', green: '#34C724', orange: '#FF8800', red: '#F54A45', grey: '#8F959E', turquoise: '#00D6B2', violet: '#7F3BF5' };
 
-let jobs = new Map();      // id -> job（含 events）
+let jobs = new Map();      // 入口 + 消息 ID -> 实时作业或历史索引
 let cfg = null;            // 服务端当前配置（含 resolved：每个会话叠完模板后的实际值）
 let allChats = null;       // [{chatId,name,avatar,lastAt}]
 let chatsErr = '';   // /api/chats 报错（多半是飞书还没登录）：别一直显示「加载中」
@@ -878,10 +909,12 @@ const isFail = (j) => j.status === 'failed' || (!!j.sendError && j.status !== 'r
 const newFail = (j) => isFail(j) && !j.seen;
 let onlyFail = false;      // 作业列表只看没看过的失败
 /* 同一个 session 的追问聚成一串：中栏一行、右栏一段对话。还没跑起来（没 session）的自己一串 */
-const keyOf = (j) => j.session || j.id;
+// 同一条飞书消息可能同时 @我 和 @机器人，两个入口各有一条作业。
+const jobKey = (j) => (j.mode || 'user') + ':' + j.id;
+const keyOf = (j) => j.session ? [j.mode, j.chatId, j.session].join(':') : jobKey(j);
 const selKey = () => { const j = sel && jobs.get(sel); return j ? keyOf(j) : null; };
 const inSel = (j) => !!sel && keyOf(j) === selKey();
-const groupOf = (k) => [...jobs.values()].filter((j) => keyOf(j) === k).sort((a, b) => a.startedAt - b.startedAt);
+const groupOf = (k) => [...jobs.values()].filter((j) => keyOf(j) === k).map(fullJob).sort((a, b) => a.startedAt - b.startedAt);
 
 /* ---------- 小工具 ---------- */
 const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -978,14 +1011,22 @@ function hue(s) {
 /* ---------- SSE ---------- */
 /* include insights.js */
 
-// 消息元数据和事件分开限量。正在执行的和当前选中的作业始终保留。
+// 历史保留索引；实时事件只留最近 50 条作业、正在执行的和当前选中的。
 function trimHistory() {
   let n = 0;
-  const ordered = [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt);
+  const ordered = [...jobs.values()].filter((j) => !j.stub).sort((a, b) => b.startedAt - a.startedAt);
   for (const j of ordered) {
-    if (j.status === 'running' || j.id === sel) continue;
-    if (++n > 1050) jobs.delete(j.id);
-    else if (n > 50 && j.events.length) j.events = [];
+    if (j.status === 'running' || inSel(j) || ++n <= 50) continue;
+    if (!countedJob(j)) jobs.delete(jobKey(j));
+    else if (hasIndex) {
+      // 搜索期间新完成的作业不在上次数据库返回的命中列表里。
+      if (search?.hits) {
+        if (bodyHit(j)) search.hits.add(jobKey(j));
+        else search.hits.delete(jobKey(j));
+      }
+      const { events, answer, q, trace, profile, error, ...fields } = j;
+      jobs.set(jobKey(j), { ...fields, stub: true });
+    } else j.events = [];
   }
 }
 function setupKey(c) {
@@ -999,8 +1040,10 @@ es.onerror = () => { $('dot').className = 'dot'; $('stat').textContent = '连接
 es.onmessage = (e) => {
   const m = JSON.parse(e.data);
   if (m.type === 'snapshot') {
-    jobs = new Map(m.jobs.map((j) => [j.id, j]));
-    if (!sel || !jobs.has(sel)) sel = pick(m.jobs);
+    hasIndex = !!m.index;
+    pageRows.clear(); pageLoad = search = null;
+    jobs = new Map([...(m.index || []), ...m.jobs].map((j) => [jobKey(j), j]));
+    if (!sel || !jobs.has(sel)) sel = pick([...jobs.values()]);
     if (cfg) ensureChats(jobChatIds());
     renderAll();
   } else if (m.type === 'config') {
@@ -1021,14 +1064,14 @@ es.onmessage = (e) => {
     } else ensureChats(jobChatIds());
     renderStatus(); renderAll();
   } else if (m.type === 'job') {
-    const old = jobs.get(m.job.id);
+    const old = jobs.get(jobKey(m.job));
     const same = old?.startedAt === m.job.startedAt && !(old.status !== 'running' && m.job.status === 'running');
     // job 是完整元数据。重发成功时被省略的 sendError / error 也要清掉。
-    const j = { ...m.job, events: same ? old.events : [] };
-    jobs.set(j.id, j);
+    const j = { ...m.job, events: same && !old.stub ? old.events : [] };
+    jobs.set(jobKey(j), j);
     if (!same && (!j.test || j.cron)) ensureChats([j.chatId]);
     if (!same || old.status !== j.status) trimHistory();
-    if (!sel && (!grp || j.chatId === grp) && modeOk(j)) sel = j.id;
+    if (!sel && (!grp || j.chatId === grp) && modeOk(j)) sel = jobKey(j);
     // 跑完了：session 记录里这一问才完整，下次画的时候重新取（内存里的事件可能被截过）
     if (j.session && (!same || (old.status === 'running' && j.status !== 'running'))) tx.delete(j.session);
     renderStatus(); renderGroups(); renderMid();
@@ -1041,18 +1084,18 @@ es.onmessage = (e) => {
     ccSay(m.done ? (m.ok ? '✓ ' : '✗ ') + m.msg : m.msg, m.done && !m.ok);
     if (m.done) { loadCC(); if (ccAvail !== null) searchAvail(); if (ccSync?.available) loadSync(); }
   } else if (m.type === 'ev') {
-    const j = jobs.get(m.id);
-    if (!j) return;
+    const j = m.mode ? jobs.get(jobKey(m)) : jobs.get('user:' + m.id) || jobs.get('bot:' + m.id);
+    if (!j || j.stub) return;
     const itemId = m.ev.kind === 'text' && m.ev.itemId;
     const previous = itemId ? j.events.findIndex((e) => e.kind === 'text' && e.itemId === itemId) : -1;
     if (previous < 0) j.events.push(m.ev); else j.events[previous] = m.ev;
     if (j.events.length > 400) {
       j.events.shift();
-      if (inSel(j)) refreshTurn(j.id);
+      if (inSel(j)) refreshTurn(jobKey(j));
       return;
     }
     if (!inSel(j)) return;
-    const a = document.querySelector('#dbody .amsg[data-job="' + CSS.escape(j.id) + '"]');
+    const a = document.querySelector('#dbody .amsg[data-job="' + CSS.escape(jobKey(j)) + '"]');
     if (!a) return renderDetail();
     const box = $('dbody');
     const near = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
@@ -1065,7 +1108,7 @@ es.onmessage = (e) => {
 function pick(list) {
   const pool = list.filter((j) => (!grp || j.chatId === grp) && modeOk(j));
   const from = pool.length ? pool : list;
-  return from.length ? from.slice().sort((a, b) => b.startedAt - a.startedAt)[0].id : null;
+  return from.length ? jobKey(from.slice().sort((a, b) => b.startedAt - a.startedAt)[0]) : null;
 }
 
 function renderAll() { renderGroups(); renderMid(); renderDetail(); }
@@ -1083,10 +1126,10 @@ function scopeText(m) {
 
 function renderStatus() {
   if (!cfg) return;
-  const n = [...jobs.values()].filter((j) => !j.test).length;
+  const n = [...jobs.values()].filter(countedJob).length;
   const user = cfg.user.on ? `@我：${scopeText(cfg.user)} · 每 ${Math.round(cfg.pollMs / 1000)} 秒` : '@我：关';
   const bot = cfg.bot.on ? `@机器人${cfg.bot.name ? '（' + cfg.bot.name + '）' : ''}：${scopeText(cfg.bot)} · 实时` : '@机器人：关';
-  $('stat').textContent = $('stat').title = `${user} · ${bot} · 最近 ${n} 条消息`;
+  $('stat').textContent = $('stat').title = `${user} · ${bot} · ${hasIndex ? '累计' : '最近'} ${n} 条作业`;
 }
 
 /* ---------- 会话列表 / 项目候选 ---------- */
@@ -1127,7 +1170,6 @@ async function loadChats() {
   for (const c of allChats) chatIndex.set(c.chatId, c);
   refreshChatLabels();
   renderStatus(); renderAll();
-  // 重新加载时，统计弹窗可能还有首页最近 500 条之外的会话。
   const reportIds = [...document.querySelectorAll('dialog.report[open] [data-report-chat]')].map((n) => n.dataset.reportChat);
   ensureChats([...jobChatIds(), ...reportIds]);
   // 具体时间要一个个会话查，慢，所以先出名字，时间回来再补
@@ -1294,7 +1336,7 @@ function schedItem(x) {
     run.disabled = true;
     const d = await post('/api/schedule/run', { name: x.name }).catch((e) => ({ error: e.message }));
     if (d.error) { schedErr = { name: x.name, text: d.error }; renderMid(); return; }
-    sel = d.id; renderAll();
+    sel = jobKey({ id: d.id, mode: x.mode }); jobPage = 1; renderAll();
   }, 'ghost'), 'play', true);
   const template = cfg.templates[x.template];
   run.disabled = busy || !template?.prompt?.trim();
@@ -1466,7 +1508,7 @@ async function sendFollow() {
   }).catch((e) => ({ error: e.message }));
   if (d.error) { cErr = d.error; $('c-stat').textContent = $('c-stat').title = d.error; $('c-go').disabled = false; return; }
   $('c-q').value = ''; cErr = '';
-  sel = d.id; renderAll();
+  sel = jobKey({ id: d.id, mode: from.mode }); jobPage = 1; renderAll();
 }
 $('c-go').onclick = sendFollow;
 $('c-q').addEventListener('keydown', (e) => {
@@ -1534,7 +1576,7 @@ $('brand').onclick = async (e) => {
   e.preventDefault();
   if (draft) { await closeSettings(); if (draft) return; }
   if (!$('run').hidden) closeRun();
-  grp = ''; sel = pick([...jobs.values()]); renderAll();
+  grp = ''; jobPage = 1; sel = pick([...jobs.values()]); renderAll();
 };
 withIco($('btn-cfg'), 'settings');
 withIco($('btn-setup'), 'compass');
@@ -1557,7 +1599,7 @@ $('run-go').onclick = async () => {
   if (!r.ok) { $('run-stat').textContent = d.error || '起不来'; return; }
   // 从设置里点的试跑：回主界面看进度（点之前已经存过，closeSettings 也会再存一遍）
   if (draft) await closeSettings();
-  grp = body.chatId || grp; sel = d.id; closeRun(); renderAll();
+  grp = body.chatId || grp; sel = jobKey({ id: d.id, mode: body.mode }); jobPage = 1; closeRun(); renderAll();
 };
 
 $('run-judge').onclick = async () => {

@@ -196,7 +196,7 @@ test('长任务两种入口的卡片和预览一致，网页最多保留 400 个
     const job = snapshot().find(j => j.id === id)!;
     assert.equal(job.events.length, 400);
     assert.deepEqual(cardForJob(job, 'done'), sent);
-    assert.match(JSON.stringify(sent), /执行过程 · 202 步.*读取文件 src\/A.java.*搜索代码 × 201.*结论/);
+    assert.match(JSON.stringify(sent), /执行过程 · 202 步.*读取文件 A\.java.*搜索代码 × 201.*结论/);
     assert.doesNotMatch(JSON.stringify(sent), /原始输出|过场/);
   }
 });

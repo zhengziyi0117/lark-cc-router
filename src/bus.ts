@@ -66,7 +66,7 @@ export interface Job {
 
 export type Msg =
   | { type: 'job'; job: Omit<Job, 'events'> }
-  | { type: 'ev'; id: string; ev: StampedEvent }
+  | { type: 'ev'; id: string; mode?: Job['mode']; ev: StampedEvent }
   | { type: 'config'; config: unknown }
   /** 上手向导的进度（见 setup/types.ts 的 progress） */
   | { type: 'setup'; section: string; msg: string; done?: boolean; ok?: boolean };
@@ -130,7 +130,7 @@ export function pushEvent(id: string, ev: AgentEvent): void {
   if (previous < 0) job.events.push(stamped);
   else job.events[previous] = stamped;
   if (job.events.length > MAX_EVENTS) job.events.shift();
-  emitter.emit('m', { type: 'ev', id, ev: stamped } satisfies Msg);
+  emitter.emit('m', { type: 'ev', id, mode: job.mode, ev: stamped } satisfies Msg);
   if (ev.kind === 'init') {
     job.session = ev.sessionId;
     if (job.profile) job.profile = {
@@ -170,9 +170,9 @@ export function markPosted(id: string): void {
 }
 
 /** 失败的看过了：开着的几个页面一起把红色计数减掉 */
-export function markSeen(id: string): void {
+export function markSeen(id: string, mode?: Job['mode']): void {
   const job = jobs.get(id);
-  if (!job || job.seen) return;
+  if (!job || job.seen || (mode && job.mode !== mode)) return;
   job.seen = true;
   emitJob(job);
 }

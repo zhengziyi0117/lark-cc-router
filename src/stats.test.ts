@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ServerResponse } from 'node:http';
 import { Db } from './db.ts';
-import { history, stats } from './web-jobs.ts';
+import { history, jobPage, see, stats, withHistory } from './web-jobs.ts';
 
 function fixture(t: TestContext, legacy?: (db: DatabaseSync) => void) {
   const dir = mkdtempSync(join(tmpdir(), 'lcr-stats-'));
@@ -138,6 +138,10 @@ test('老库超过 500 条也能统计，两个入口同毫秒的数据翻页不
     ['user', day, '', 507, 507, 0], ['bot', day, '排查', 27, 0, 27],
   ]);
   assert.doesNotMatch(JSON.stringify(rows), /历史正文|私密问题|private-project|gateway/);
+  const { index } = withHistory(db);
+  assert.equal(index.length, 535);
+  assert.doesNotMatch(JSON.stringify(index), /历史正文|私密问题|private-project|gateway/);
+  assert.equal(db.user.searchJobIds('历史正文').length, 507);
   const jobs = [];
   let next = '';
   do {
@@ -153,6 +157,36 @@ test('老库超过 500 条也能统计，两个入口同毫秒的数据翻页不
   assert.equal(jobs.at(-1).id, 'om_old_1');
   assert.equal(jobs.at(-1).profile, undefined);
   assert.deepEqual(query(history, 'day=' + day + '&template=').next, { user: 25, bot: 0 });
+});
+
+test('首页跨入口搜索正文、提问人、结论和判定理由，只返回指定的作业详情', (t) => {
+  const { db } = fixture(t);
+  const ask = (body: unknown, expected = 200) => {
+    let data: any;
+    jobPage(body, { writeHead(code: number) { assert.equal(code, expected); },
+      end(raw: string) { data = JSON.parse(raw); } } as unknown as ServerResponse, db);
+    return data;
+  };
+  db.user.claim({ msgId: 'om_old', chatId: 'oc_a', who: '同事', q: '检查进度' });
+  db.user.settle('om_old', 'done', 'Done 100%', undefined, 'session');
+  db.bot.claim({ msgId: 'cron-old', chatId: 'oc_b', who: '日报', q: '生成报告' });
+  db.bot.setReason('cron-old', '无需发送：Done');
+  db.bot.settle('cron-old', 'skipped');
+  db.bot.claim({ msgId: 'om_old', chatId: 'oc_a', who: '同事', q: '检查进度' });
+  db.bot.settle('om_old', 'failed');
+  assert.deepEqual(ask({ q: 'DoNe' }), { hits: ['user:om_old', 'bot:cron-old'] });
+  assert.deepEqual(ask({ q: '%' }), { hits: ['user:om_old'] });
+  assert.deepEqual(ask({ q: '同事' }), { hits: ['user:om_old', 'bot:om_old'] });
+  assert.deepEqual(ask({ q: '报告' }), { hits: ['bot:cron-old'] });
+  assert.deepEqual(ask({ q: '_' }), { hits: [] });
+  assert.deepEqual(ask({ ids: ['user:om_old'] }).jobs.map((j: any) => [j.mode, j.q, j.answer, j.session]),
+    [['user', '检查进度', 'Done 100%', 'session']]);
+  const cron = withHistory(db).index.find((r) => r.id === 'cron-old')!;
+  assert.deepEqual([cron.cron, cron.reason], ['日报', '无需发送']);
+  see({ id: 'om_old', mode: 'bot' }, { writeHead() {}, end() {} } as unknown as ServerResponse, db);
+  assert.equal(db.bot.get('om_old')?.seen, true);
+  assert.equal(db.user.get('om_old')?.seen, false);
+  for (const body of [null, { q: '' }, { ids: [] }, { ids: [1] }, { ids: ['om_old'] }, { ids: Array(101).fill('bot:x') }]) ask(body, 400);
 });
 
 test('按入口、会话、模板和定时任务名查历史，重跑只统计最近一次认领', (t) => {

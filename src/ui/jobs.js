@@ -56,11 +56,14 @@ function groupRow(c, s = {}) {
   return li;
 }
 
+// 定时任务会落库，试跑和网页追问只在内存里。
+const countedJob = (j) => !j.test || !!j.cron;
+
 /** 一次统计所有会话，空键是总数。发给自己的定时任务没有 chatId，只算一次。 */
 function groupStats() {
   const stats = new Map();
   for (const j of jobs.values()) {
-    if ((j.test && !j.cron) || !modeOk(j)) continue;   // 定时任务的是真发进这个会话的，算；试跑不算
+    if (!countedJob(j) || !modeOk(j)) continue;
     for (const id of j.chatId ? ['', j.chatId] : ['']) {
       if (!stats.has(id)) stats.set(id, { running: 0, failed: 0, total: 0, last: 0 });
       const s = stats.get(id);
@@ -74,6 +77,114 @@ function groupStats() {
 }
 
 /* ---------- 中列：这个会话 + 它的作业 ---------- */
+let jobPage = 1, jobSize = 1, pageFilter, pageOrder;
+let hasIndex = false, search, pageLoad;
+const pageRows = new Map();
+const fullJob = (j) => j.stub ? pageRows.get(jobKey(j)) || j : j;
+const bodyHit = (j) => [j.q, j.who, j.answer, j.reason].some((v) => v?.toLowerCase().includes(jq));
+
+function goPage(n) {
+  jumpTo = null;
+  if (Number.isInteger(n)) jobPage = n;
+  renderMid();
+}
+$('jprev').onclick = () => goPage(jobPage - 1);
+$('jnext').onclick = () => goPage(jobPage + 1);
+$('jpage').onfocus = (e) => e.target.select();
+$('jpage').onkeydown = (e) => { if (e.key === 'Enter') e.target.blur(); };
+$('jpage').onchange = (e) => goPage(Number(e.target.value));
+new ResizeObserver(([entry]) => {
+  const size = Math.max(1, Math.floor(entry.contentRect.height / 128));
+  if (size === jobSize) return;
+  jobPage = Math.floor((jobPage - 1) * jobSize / size) + 1;
+  jobSize = size;
+  $('jobs').style.setProperty('--size', size);
+  renderMid();
+}).observe($('jobs'));
+
+function paginate(list) {
+  const filter = JSON.stringify([grp, jMode, onlyFail, jq]);
+  if (filter !== pageFilter) { jobPage = 1; pageFilter = filter; pageOrder = null; }
+  if (jumpTo && jumpTo === sel) {
+    jobPage = Math.floor(list.findIndex((g) => g.some((j) => jobKey(j) === jumpTo)) / jobSize) + 1;
+    pageOrder = null;
+  }
+  // 翻历史时锁住顺序，新消息照常计数，回到第一页再排到顶部。
+  if (jobPage <= 1) pageOrder = null;
+  else if (!pageOrder) pageOrder = list.map((g) => keyOf(g[0]));
+  else {
+    const current = new Map(list.map((g) => [keyOf(g[0]), g]));
+    list = pageOrder.map((k) => current.get(k)).filter(Boolean);
+  }
+  const pages = Math.ceil(list.length / jobSize);
+  jobPage = Math.max(1, Math.min(pages, jobPage));
+  $('jcount').textContent = list.length + ' 组';
+  $('jprev').disabled = jobPage <= 1;
+  $('jnext').disabled = jobPage >= pages;
+  if (document.activeElement !== $('jpage') || pages <= 1) $('jpage').value = pages ? jobPage : 0;
+  $('jpage').disabled = pages <= 1;
+  $('jpages').textContent = '/ ' + pages;
+  return list.slice((jobPage - 1) * jobSize, jobPage * jobSize);
+}
+
+function waiting(request, label) {
+  const li = el('li', 'jempty', request.error || label);
+  if (request.error) li.append(btn('重试', () => { pageLoad = search = null; renderMid(); }));
+  $('jobs').append(li);
+  return true;
+}
+
+function searching() {
+  if (!hasIndex || !jq || jq.startsWith('#')) { search = null; return false; }
+  if (search?.q !== jq) {
+    const req = search = { q: jq };
+    setTimeout(async () => {
+      if (search !== req) return;
+      const d = await post('/api/jobs', { q: req.q }).catch((e) => ({ error: e.message }));
+      if (search !== req) return;
+      if (d.error) req.error = d.error;
+      else req.hits = new Set(d.hits);
+      renderMid();
+    }, 180);
+  }
+  if (search.hits) return false;
+  paginate([]);
+  return waiting(search, '搜索中…');
+}
+
+// 只缓存当前页和右侧选中的整段对话。翻页、重连后丢弃旧请求，实时状态始终优先。
+function loadingPage(page) {
+  const keep = new Set(page.flat().filter((j) => j.stub).map(jobKey));
+  if (sel) for (const j of jobs.values()) if (j.stub && inSel(j)) keep.add(jobKey(j));
+  for (const id of pageRows.keys()) if (!keep.has(id)) pageRows.delete(id);
+  const ids = [...keep].filter((id) => !pageRows.has(id));
+  if (!ids.length) { pageLoad = null; return false; }
+  const key = JSON.stringify(ids);
+  if (pageLoad?.key !== key) {
+    const req = pageLoad = { key };
+    loadRows(req, ids).catch((e) => {
+      if (pageLoad !== req) return;
+      req.error = e.message;
+      renderMid();
+    });
+  }
+  return waiting(pageLoad, '读取作业中…');
+}
+
+async function loadRows(req, ids) {
+  const rows = new Map();
+  for (let i = 0; i < ids.length; i += 100) {
+    const d = await post('/api/jobs', { ids: ids.slice(i, i + 100) });
+    if (pageLoad !== req) return;
+    if (d.error) throw new Error(d.error);
+    for (const j of d.jobs) rows.set(jobKey(j), j);
+  }
+  if (ids.some((id) => !rows.has(id))) throw new Error('作业记录已变化，请刷新页面');
+  for (const [id, j] of rows) pageRows.set(id, j);
+  renderMid();
+  if (sel && [...rows.values()].some(inSel)) renderDetail();
+}
+
 function renderMid() {
   if (document.activeElement?.id === 'oc-prefix') return;   // 正在填前缀：来个事件就重画会把打了一半的字冲掉，失焦再画
   const head = $('ghead');
@@ -117,11 +228,12 @@ function renderMid() {
   // 按入口筛。这里只有一个入口的作业时这排只是噪音（「@机器人 0」）—— 不显示的时候总数才单独标出来。
   // 筛选是全局的：别处选了 @机器人、这里又藏起来就没处改回去了，所以选着的时候照样显示
   const here = [...jobs.values()].filter((j) => !grp || j.chatId === grp);
-  const showSeg = (here.some((j) => j.mode === 'user') && here.some((j) => j.mode === 'bot')) || jMode !== 'all';
+  const counted = here.filter(countedJob);
+  const showSeg = (counted.some((j) => j.mode === 'user') && counted.some((j) => j.mode === 'bot')) || jMode !== 'all';
   const frow = el('div', 'jrow');
   // 定时 / 试跑：点了等于搜「#定时」「#试跑」，再点取消。0 条的时候只是在占地方
-  const t = here.filter((j) => j.test && !j.cron).length, nc = here.filter((j) => j.cron).length;
-  if (isAll && !showSeg) frow.append(tag(`共 ${here.length - t - nc} 条作业`));
+  const t = here.length - counted.length, nc = here.filter((j) => j.cron).length;
+  if (!showSeg) frow.append(tag(`共 ${counted.length} 条作业`));
   for (const [n, k] of [[nc, '定时'], [t, '试跑']]) {
     if (!n) continue;
     const on = jq === '#' + k;
@@ -143,8 +255,9 @@ function renderMid() {
     const seg = el('div', 'seg jfilter');
     seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', '按入口筛作业');
     for (const [k, label] of [['all', '全部'], ['user', '@我'], ['bot', '@机器人']]) {
-      const n = k === 'all' ? here.length : here.filter((j) => j.mode === k).length;
+      const n = k === 'all' ? counted.length : counted.filter((j) => j.mode === k).length;
       const b = el('button', null, `${label} ${n}`);
+      b.title = '按作业累计，包含定时任务，不含试跑和网页追问';
       b.setAttribute('aria-pressed', String(jMode === k));
       b.onclick = () => { jMode = k; if (sel && !modeOk(jobs.get(sel) || {})) sel = null; renderGroups(); renderMid(); renderDetail(); };
       seg.appendChild(b);
@@ -155,18 +268,22 @@ function renderMid() {
 
   const ul = $('jobs');
   ul.textContent = '';
+  if (searching()) return;
   const byKey = new Map();
   for (const j of here.filter(modeOk)) { const k = keyOf(j); if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(j); }
   // 搜索对整串：哪一问、哪条结论、判定理由对上了都算
-  const hit = (j) => (j.q + ' ' + j.who + ' ' + chatName(j.chatId) + ' ' + (j.chatId || '') + ' ' + (j.answer || '') + ' ' + (j.reason || '')).toLowerCase().includes(jq);
+  const hit = (j) => (chatName(j.chatId) + ' ' + (j.chatId || '')).toLowerCase().includes(jq)
+    || (j.stub ? search.hits.has(jobKey(j)) : bodyHit(j));
   const list = [...byKey.values()]
     .map((g) => g.sort((a, b) => a.startedAt - b.startedAt))
     // 「#定时」只搜标签（点列表上的标签就是这么填的）；不带 # 问题、结论、标签一起搜
     .filter((g) => !jq || (jq.startsWith('#') ? tagWords(g).toLowerCase().includes(jq.slice(1).trim()) : g.some(hit) || tagWords(g).toLowerCase().includes(jq)))
     // 正看着的那串失败留着：刚点开就算看过，不能在手底下消失
-    .filter((g) => !onlyFail || g.some(newFail) || (g.some(isFail) && g.some((x) => x.id === sel)))
+    .filter((g) => !onlyFail || g.some(newFail) || (g.some(isFail) && g.some((x) => jobKey(x) === sel)))
     .sort((a, b) => b.at(-1).startedAt - a.at(-1).startedAt);
-  if (!list.length) {
+  const page = paginate(list);
+  if (loadingPage(page)) return;
+  if (!page.length) {
     const li = el('li', 'jempty');
     li.append(
       el('div', 'je-t', jq ? '没有对得上的' : onlyFail ? '失败的都看过了' : here.length ? '这个入口下没有作业' : (grp ? '这个会话还没人 @你' : '还没人 @你')),
@@ -175,9 +292,10 @@ function renderMid() {
     ul.appendChild(li);
     return;
   }
-  for (const g of list) {
+  for (const group of page) {
+    const g = group.map(fullJob);
     const first = g[0], j = g.at(-1);
-    const li = el('li', g.some((x) => x.id === sel) ? 'sel' : '');
+    const li = el('li', g.some((x) => jobKey(x) === sel) ? 'sel' : '');
     const line = el('div', 'jline');
     line.append(el('span', 'pill ' + j.status, st(j)));
     if (first.cron) line.append(tag('定时', 'jcron'));
@@ -213,7 +331,9 @@ function renderMid() {
     if (!j.posted || j.sendError) nums.append(threadChip(j));
     li.append(meta);
     if (nums.childNodes.length) li.append(nums);
-    li.onclick = () => { sel = j.id; renderMid(); renderDetail(); };
+    li.tabIndex = 0;
+    li.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); li.click(); } };
+    li.onclick = () => { sel = jobKey(j); renderMid(); renderDetail(); };
     ul.appendChild(li);
   }
 }
@@ -225,7 +345,7 @@ function tagWords(g) {
   const j = g.at(-1), src = g.find((x) => !x.test);
   return [st(j), isFail(j) && '失败', g[0].cron && '定时', j.test && trialName(j), src && (src.mode === 'bot' ? '@机器人 ' + botTag(src) : '@我'), src?.oncall && 'oncall',
     g.length > 1 && `${g.length} 问`, j.judgeMeta?.injection >= 0.5 && '疑似注入', j.judgeMeta?.urgency?.level && '紧急·' + j.judgeMeta.urgency.level,
-    threadChip(j).textContent].filter(Boolean).join(' ');
+    threadState(j)[0]].filter(Boolean).join(' ');
 }
 /** 按某个标签筛：「#标签」填进搜索框（框里自带清空）。空 = 清掉 */
 function setJq(tagText) { $('jsearch').value = tagText ? '#' + tagText : ''; jq = $('jsearch').value.toLowerCase(); renderMid(); }
@@ -250,21 +370,24 @@ function ctlSummary(chatId) {
 }
 
 /** 飞书那边到底有没有那张卡片 —— 闲聊是一条都不发的，得让人看出来 */
-function threadChip(j) {
-  if (j.sendError && j.status !== 'running') {
-    const p = el('span', 'pill failed', j.posted ? '卡片没改上' : '卡片没发出');
-    p.title = j.sendError;
-    return p;
-  }
-  if (j.quiet) return el('span', 'pill', '没发飞书');
-  if (j.cron && j.status === 'skipped') return el('span', 'pill', '没发出 · 判断不用发');
-  if (j.cron && j.status === 'running') return el('span', 'pill', '跑完再发');
-  if (j.test) return j.posted ? el('span', 'pill done', j.reply || (j.cron && j.chatId) ? '已发到原会话' : '已发给自己')
-    : el('span', 'pill' + (j.status === 'running' ? '' : ' failed'), j.status === 'running' ? '卡片发送中' : '卡片没发出');
-  if (j.posted) return el('span', 'pill done', '已发出');
+function threadState(j) {
+  if (j.sendError && j.status !== 'running') return [j.posted ? '卡片没改上' : '卡片没发出', 'failed'];
+  if (j.quiet) return ['没发飞书'];
+  if (j.cron && j.status === 'skipped') return ['没发出 · 判断不用发'];
+  if (j.cron && j.status === 'running') return ['跑完再发'];
+  if (j.test) return j.posted ? [j.reply || (j.cron && j.chatId) ? '已发到原会话' : '已发给自己', 'done']
+    : j.status === 'running' ? ['卡片发送中'] : ['卡片没发出', 'failed'];
+  if (j.posted) return ['已发出', 'done'];
   // 补充到同一轮 Codex 排查的消息共用原卡片。
-  if (j.status === 'done') return el('span', 'pill', '未单独发卡');
-  if (j.status === 'running') return el('span', 'pill running', '还没发出 · 在看要不要回');
-  if (j.status === 'skipped') return el('span', 'pill', '没发出 · ' + (j.reason ? j.reason.split('：')[0] : '判断不用回'));
-  return el('span', 'pill failed', '没发出');
+  if (j.status === 'done') return ['未单独发卡'];
+  if (j.status === 'running') return ['还没发出 · 在看要不要回', 'running'];
+  if (j.status === 'skipped') return ['没发出 · ' + (j.reason ? j.reason.split('：')[0] : '判断不用回')];
+  return ['没发出', 'failed'];
+}
+
+function threadChip(j) {
+  const [text, cls] = threadState(j);
+  const chip = el('span', cls ? 'pill ' + cls : 'pill', text);
+  if (j.sendError && j.status !== 'running') chip.title = j.sendError;
+  return chip;
 }

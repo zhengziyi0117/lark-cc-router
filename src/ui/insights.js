@@ -47,16 +47,16 @@ async function historyList(box, filters, dialog, next) {
     if (!next && !d.jobs.length) box.append(el('p', 'note', '没有符合条件的记录'));
     const chats = [];
     for (const row of d.jobs) {
-      const j = jobs.get(row.id) || row;
+      const id = jobKey(row), live = jobs.get(id);
+      const j = live && !live.stub ? live : row;
       const item = btn('', async () => {
         if (draft) await closeSettings();
         if (draft) return;
         dialog.close();
-        if (!jobs.has(row.id)) jobs.set(row.id, row);
-        sel = row.id; grp = ''; jMode = 'all'; onlyFail = false;
+        if (!jobs.has(id)) jobs.set(id, row);
+        grp = ''; jMode = 'all'; onlyFail = false;
         jq = $('jsearch').value = '';
-        trimHistory(); focusJob(row.id);
-        $('jobs').querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
+        focusJob(id);
       }, 'hist-row');
       const title = el('div');
       const to = el('span', null, j.chatId ? chatName(j.chatId) : '自己');

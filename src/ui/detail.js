@@ -2,8 +2,8 @@
 /** 右栏摆着的这串里没看过的失败记成看过（页面在后台不算，切回来再记）。计数跟着减 */
 function seeSel(g) {
   if (document.hidden) return;
-  const fresh = g.filter(newFail);
-  for (const x of fresh) { x.seen = true; post('/api/seen', { id: x.id }).catch(() => {}); }
+  const fresh = g.filter((x) => !x.stub && newFail(x));
+  for (const x of fresh) { jobs.get(jobKey(x)).seen = x.seen = true; post('/api/seen', { id: x.id, mode: x.mode }).catch(() => {}); }
   if (fresh.length) { renderGroups(); renderMid(); }
 }
 document.addEventListener('visibilitychange', () => { const j = sel && jobs.get(sel); if (j) seeSel(groupOf(keyOf(j))); });
@@ -58,7 +58,8 @@ function refreshTurn(id) {
 let shownKey = null;   // 右栏现在摆的是哪一串：换了一串滚到底（最新那一问），同一串重画保住滚动位置
 function renderDetail() {
   const j0 = sel && jobs.get(sel);
-  const g = j0 ? groupOf(keyOf(j0)) : [];
+  const group = j0 ? groupOf(keyOf(j0)) : [];
+  const g = group.some((x) => x.stub) ? [] : group;
   const j = g.at(-1);   // 头部、按钮都对着这一串里最新的那一问
   $('dhead').hidden = !j;
   const box = $('dbody');
@@ -71,7 +72,7 @@ function renderDetail() {
   if (!j) {
     $('side').hidden = true;
     renderMap([]);
-    box.appendChild(emptyState());
+    box.appendChild(j0 ? el('p', 'note', '正在读取对话…') : emptyState());
     return;
   }
 
@@ -225,7 +226,7 @@ async function loadTx(session) {
   tx.set(session, Array.isArray(d?.turns) ? d : { turns: [] });
   // ponytail: 只留最近看过的 20 串，一份记录可能好几 MB
   while (tx.size > 20) tx.delete(tx.keys().next().value);
-  if (selKey() === session) renderDetail();
+  if (jobs.get(sel)?.session === session) renderDetail();
 }
 
 /** 发给模型的原话 → 人问的那句：去掉前面的话题上下文、后面的截图路径（见 pipeline 的 topicContext / withImages） */
@@ -393,7 +394,7 @@ function turnNode(turn, i, latest) {
   const a = el('div', 'amsg');
   a._t0 = job?.startedAt || t; a._open = new Map(); a._live = job?.status === 'running';
   a._job = job; a._evs = events; a._foot = el('div', 'afoot');
-  if (job) a.dataset.job = job.id;
+  if (job) a.dataset.job = jobKey(job);
   if (job?.judgeMeta && job.status !== 'skipped') {
     const jd = el('details', 'steps');
     fold(jd, 'judge-' + job.id, false);
@@ -627,7 +628,7 @@ function renderSide(g, turns, session, t, same) {
     const d = el('details', 'scard');
     d.appendChild(el('summary', null, '预览最新这张'));
     const load = () => { if (d.open && !d._done) { d._done = true; cardPreview(d, j); } };
-    fold(d, 'card:' + j.id, false);
+    fold(d, 'card:' + jobKey(j), false);
     d.addEventListener('toggle', load);
     load();
     cs.appendChild(d);
@@ -639,7 +640,7 @@ function renderSide(g, turns, session, t, same) {
 async function cardPreview(box, j) {
   let data;
   try {
-    const r = await fetch('/api/card/' + encodeURIComponent(j.id));
+    const r = await fetch('/api/card/' + encodeURIComponent(j.id) + '?mode=' + (j.mode || 'user'));
     data = await r.json();
     if (!r.ok) throw new Error(data.error || '拉不到卡片');
   } catch (e) {

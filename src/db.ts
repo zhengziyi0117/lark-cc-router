@@ -257,6 +257,37 @@ export class Db {
     return this.rows(`SELECT * FROM handled ORDER BY started_at DESC, rowid DESC LIMIT ?`, limit);
   }
 
+  /** 首页先取分组、计数和标签所需的字段，问题和回答按页读。 */
+  jobIndex() {
+    const rows = this.db.prepare(`SELECT msg_id AS id, chat_id AS chatId, started_at AS startedAt,
+      session_id AS session, status, bot, oncall, seen_at IS NOT NULL AS seen,
+      CASE WHEN ${scheduled} THEN who END AS cron, send_error IS NOT NULL AS sendError,
+      CASE WHEN card_msg IS NOT NULL THEN status != 'skipped'
+        ELSE profile IS NULL AND status = 'done' AND send_error IS NULL END AS posted,
+      CASE WHEN status = 'skipped' THEN substr(reason, 1, instr(reason || '：', '：') - 1) END AS reason,
+      judge_meta FROM handled ORDER BY started_at, rowid`).all();
+    return rows.map((r) => {
+      const meta = parseMeta<DecisionMeta>(r.judge_meta);
+      return {
+        id: r.id, chatId: r.chatId, startedAt: r.startedAt, status: r.status,
+        session: r.session || undefined, bot: r.bot || undefined, oncall: r.oncall || undefined,
+        seen: r.seen || undefined, posted: r.posted || undefined, sendError: r.sendError || undefined,
+        reason: r.reason || undefined, ...(r.cron && { test: true, cron: r.cron }),
+        judgeMeta: meta && { injection: meta.injection, urgency: meta.urgency && { level: meta.urgency.level } },
+      };
+    });
+  }
+
+  searchJobIds(q: string) {
+    return this.db.prepare(`SELECT msg_id FROM handled
+      WHERE instr(lower(q), ?) OR instr(lower(who), ?) OR instr(lower(answer), ?) OR instr(lower(reason), ?)`)
+      .all(q, q, q, q).map((r) => r.msg_id);
+  }
+
+  jobsById(ids: string[]): Handled[] {
+    return this.rows(`SELECT * FROM handled WHERE msg_id IN (${ids.map(() => '?').join(',')})`, ...ids);
+  }
+
   firstYear(): number | undefined {
     const row = this.db.prepare('SELECT min(started_at) AS at FROM handled').get();
     if (typeof row?.at === 'number') return new Date(row.at).getFullYear();

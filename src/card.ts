@@ -1,3 +1,4 @@
+import { win32 } from 'node:path';
 import { updateCard } from './lark.ts';
 import { Usage, type AgentEvent } from './agent.ts';
 import type { Job } from './bus.ts';
@@ -46,9 +47,9 @@ const esc = (s: string) =>
     .replace(/[\\*_~`><[\]!#]/g, (c) => `&#${c.charCodeAt(0)};`)
     .replace(/-{3,}/g, (m) => m.replace(/-/g, '&#45;'));
 
-/** 内置工具展示动作和文件路径。 */
+/** 读取只显示文件名，写入、修改和查找保留路径。 */
+const READ_ACTIONS = new Set(['read', 'read_file', 'read_text_file']);
 const FILE_ACTIONS = new Map(Object.entries({
-  read: '📄 读取文件', read_file: '📄 读取文件', read_text_file: '📄 读取文件',
   write: '📝 写入文件', write_file: '📝 写入文件', edit: '📝 修改文件', multiedit: '📝 修改文件', 文件修改: '📝 修改文件',
   glob: '📂 查找文件', listfiles: '📂 查找文件', ls: '📂 查找文件',
 }));
@@ -65,7 +66,10 @@ function toolStep({ name, input, action }: Extract<AgentEvent, { kind: 'tool' }>
   const args = (Array.isArray(input) ? input[0] : input) as Record<string, unknown> | undefined;
   const path = action?.path ?? args?.file_path ?? args?.filePath ?? args?.path;
   const file = (label: string, p: unknown) => typeof p === 'string' && p ? label + ' ' + esc(oneLine(p)) : label;
+  // win32.basename 在所有平台都认正斜杠和反斜杠，执行器和路由器可能不在同一系统。
+  const read = (p: unknown) => file('📄 读取文件', typeof p === 'string' ? win32.basename(p.trim()) : undefined);
   const key = (action?.type ?? tool).toLowerCase();
+  if (READ_ACTIONS.has(key)) return read(path);
   const fileAction = FILE_ACTIONS.get(key);
   if (fileAction) return file(fileAction, path);
   const label = ACTIONS.get(key);
@@ -83,7 +87,7 @@ function toolStep({ name, input, action }: Extract<AgentEvent, { kind: 'tool' }>
       const target = m?.[1] ?? m?.[2] ?? m?.[3];
       // sed 最后一个参数也可能是替换脚本，仅对常见的按行读取展示路径。
       if (/^sed\s/.test(cmd) && !/^sed -n ['"]?\d+(?:,\d+)?p['"]?\s/.test(first)) return '💻 执行命令 sed';
-      return file('📄 读取文件', target?.startsWith('-') ? undefined : target);
+      return read(target?.startsWith('-') ? undefined : target);
     }
     const exe = cmd.match(/^(?:\S*\/)?([a-zA-Z][\w.-]*)(?:\s|$)/)?.[1];
     return exe ? '💻 执行命令 ' + esc(exe) : '💻 执行命令';

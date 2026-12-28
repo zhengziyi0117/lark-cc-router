@@ -15,17 +15,31 @@ export function json(res: ServerResponse, code: number, data: unknown): void {
   res.end(JSON.stringify(data));
 }
 
-/**
- * 内存里的实时作业 + 落盘的历史。重启后逐条事件没了，页面按 session 去 /api/transcript 找回来。
- * ponytail: 快照把每个作业的事件也带上（最多 50×400 条），历史每个库 500 条（实测 400 条约 0.5MB），本机跑无所谓；
- * 哪天觉得慢就只带最近几条，其余按需拉
- */
-export function withHistory(db: Dbs): Job[] {
-  const live = snapshot();
-  const seen = new Set(live.map((j) => j.id));
-  const past = [...db.user.recent(500).map((h) => jobFromRow(h, 'user')), ...db.bot.recent(500).map((h) => jobFromRow(h, 'bot'))]
-    .filter((j) => !seen.has(j.id));
-  return [...past, ...live];
+const modes = ['user', 'bot'] as const;
+
+/** 同一条作业以实时状态为准，历史只发索引。 */
+export function withHistory(db: Dbs) {
+  const jobs = snapshot();
+  const live = new Set(jobs.map((j) => (j.mode || 'user') + ':' + j.id));
+  const index = modes.flatMap((mode) => db[mode].jobIndex()
+    .filter((r) => !live.has(mode + ':' + r.id)).map((r) => ({ ...r, mode, stub: true })));
+  return { jobs, index };
+}
+
+export function jobPage(body: any, res: ServerResponse, db: Dbs): void {
+  const { q, ids } = body ?? {};
+  if (typeof q === 'string' && q.trim() && q.length <= 500 && ids === undefined) {
+    const word = q.trim().toLowerCase();
+    return json(res, 200, { hits: modes.flatMap((m) => db[m].searchJobIds(word).map((id) => m + ':' + id)) });
+  }
+  if (q !== undefined || !Array.isArray(ids) || !ids.length || ids.length > 100 || ids.some((id) => typeof id !== 'string' || !/^(user|bot):.+$/.test(id))) {
+    return json(res, 400, { error: '请提供搜索词或 1 到 100 个作业 ID' });
+  }
+  const jobs = modes.flatMap((mode) => {
+    const keys = ids.filter((id) => id.startsWith(mode + ':')).map((id) => id.slice(mode.length + 1));
+    return keys.length ? db[mode].jobsById(keys).map((h) => jobFromRow(h, mode)) : [];
+  });
+  json(res, 200, { jobs });
 }
 
 /** 库里的一行 → 作业。旧版本没有配置快照，不能按现在的模板反推 */
@@ -60,8 +74,9 @@ export function cardForJob(job: Job, status: CardStatus): unknown {
 
 export function card(url: URL, res: ServerResponse, db: Dbs): void {
   const id = decodeURIComponent(url.pathname.slice('/api/card/'.length));
-  const live = snapshot().find((j) => j.id === id);
-  const past = live ? undefined : (['user', 'bot'] as const)
+  const mode = url.searchParams.get('mode');
+  const live = snapshot().find((j) => j.id === id && (!mode || (j.mode || 'user') === mode));
+  const past = live ? undefined : modes.filter((m) => !mode || m === mode)
     .map((m) => { const h = db[m].get(id); return h && jobFromRow(h, m); })
     .find(Boolean);
   const job = live ?? past;
@@ -183,9 +198,10 @@ export async function resend(body: any, res: ServerResponse, cfg: Config, db: Db
 export function see(body: any, res: ServerResponse, db: Dbs): void {
   const id = String(body?.id ?? '');
   if (!id) return void json(res, 400, { error: '缺 id' });
-  markSeen(id);
-  db.user.see(id);
-  db.bot.see(id);
+  const mode = body.mode;
+  if (mode !== undefined && !modes.includes(mode)) return void json(res, 400, { error: '作业入口不对' });
+  markSeen(id, mode);
+  for (const m of modes) if (!mode || mode === m) db[m].see(id);
   json(res, 200, { ok: true });
 }
 
@@ -218,7 +234,6 @@ export async function judge(body: any, res: ServerResponse, cfg: Config): Promis
 function localDay(d: Date) {
   return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
 }
-const modes = ['user', 'bot'] as const;
 function reportRange(p: URLSearchParams) {
   const unit = p.get('unit') ?? 'job';
   if (unit !== 'session' && unit !== 'job') return { error: '统计口径不对' };

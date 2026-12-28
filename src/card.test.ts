@@ -13,7 +13,7 @@ const state = (o: Partial<CardInput> = {}): CardInput => ({
   status: 'running', text: '', process: '', tools: 0, ...o,
 });
 
-test('工具步骤用动作和路径，不回显搜索词、命令参数、SQL 和其他入参', () => {
+test('工具步骤展示读取的文件名，不回显搜索词、命令参数、SQL 和其他入参', () => {
   const b = new CardBuilder();
   b.push({ kind: 'tool', id: 'a', name: 'Bash', input: { command: 'grep -rn secret src/' } });
   b.push({ kind: 'tool', id: 'b', name: 'Shell', input: "cat 'src/order status.ts'" });
@@ -24,8 +24,22 @@ test('工具步骤用动作和路径，不回显搜索词、命令参数、SQL �
   b.push({ kind: 'tool', id: 'g', name: 'Bash', input: { command: 'curl -H secret' } });
   b.push({ kind: 'tool', id: 'h', name: 'custom/lookup', input: { other: 'secret' } });
   b.push({ kind: 'tool', id: 'i', name: 'Bash', input: { command: "sed 's/secret/other/'" } });
-  assert.deepEqual(b.process.split('\n'), ['🔍 搜索代码', '📄 读取文件 src/order status.ts', '📄 读取文件 /project/src/A.java',
+  assert.deepEqual(b.process.split('\n'), ['🔍 搜索代码', '📄 读取文件 order status.ts', '📄 读取文件 A.java',
     '📂 查找文件', '🛠️ `db/sql_execute`', '🛠️ `db/get_data_by_table`', '💻 执行命令 curl', '🛠️ `custom/lookup`', '💻 执行命令 sed']);
+});
+
+test('读取只显示文件名，兼容 Windows 盘符、共享目录、混合分隔符和缺失路径', () => {
+  const b = new CardBuilder();
+  b.push({ kind: 'tool', id: 'a', name: 'Read', input: { file_path: 'C:\\项目\\src\\QueryService.java' } });
+  b.push({ kind: 'tool', id: 'b', name: 'read_file', input: { filePath: '\\\\host\\share\\日志 1.txt' } });
+  b.push({ kind: 'tool', id: 'c', name: 'read_text_file', input: [{ path: 'D:\\project/src\\.env' }] });
+  b.push({ kind: 'tool', id: 'd', name: 'Shell', input: 'cat "D:\\src\\order status.ts"' });
+  b.push({ kind: 'tool', id: 'e', name: 'Read', input: { path: 'README.md' } });
+  b.push({ kind: 'tool', id: 'f', name: 'Read', input: { path: null } });
+  b.push({ kind: 'tool', id: 'g', name: 'Read', input: { path: 42 } });
+  b.push({ kind: 'tool', id: 'h', name: 'Edit', input: { file_path: 'src/A.java' } });
+  assert.deepEqual(b.process.split('\n'), ['📄 读取文件 QueryService.java', '📄 读取文件 日志 1.txt',
+    '📄 读取文件 .env', '📄 读取文件 order status.ts', '📄 读取文件 README.md', '📄 读取文件 × 2', '📝 修改文件 src/A.java']);
 });
 
 test('MCP 按服务名和工具原名合并，和内置动作同名也不解析参数', () => {
@@ -163,13 +177,13 @@ test('按发起顺序合并连续同类步骤，乱序返回的失败标到原�
   b.push({ kind: 'result', id: 'e', text: '不可展示的错误内容', isError: true });
   b.push({ kind: 'result', id: 'c', text: '', isError: true });
   assert.equal(b.tools, 6);
-  assert.equal(b.process, '🔍 搜索代码 × 2\n🔍 搜索代码（失败）\n🔍 搜索代码\n📄 读取文件 src/B.java（失败）\n🔍 搜索代码');
+  assert.equal(b.process, '🔍 搜索代码 × 2\n🔍 搜索代码（失败）\n🔍 搜索代码\n📄 读取文件 B.java（失败）\n🔍 搜索代码');
 });
 
-test('保留文件所在目录，路径里的 markdown、换行和伪标签不能改变卡片布局', () => {
+test('文件名里的 markdown、换行和伪标签不能改变卡片布局', () => {
   const b = new CardBuilder();
   b.push({ kind: 'tool', id: 'a', name: 'Read', input: { file_path: '/src/a_b/<T>*\n---.ts' } });
-  assert.equal(b.process, '📄 读取文件 /src/a&#95;b/&#60;T&#62;&#42; &#45;&#45;&#45;.ts');
+  assert.equal(b.process, '📄 读取文件 &#60;T&#62;&#42; &#45;&#45;&#45;.ts');
 });
 
 test('没有工具不放面板，路由器自己的提醒仍显示', () => {
@@ -419,7 +433,7 @@ test('流式卡片：建实体按 card_id 发；骨架不变只打字（正文�
   assert.equal(k.ops.at(-1)[1].body.elements[1].header.title.content, '执行过程');
   s.push({ kind: 'tool', id: 't2', name: 'Read', input: { file_path: 'src/order.ts' } });
   await settle();
-  assert.deepEqual(k.ops.at(-1).slice(0, 3), ['text', 'proc', '📂 查找文件\n📄 读取文件 src/order.ts']);
+  assert.deepEqual(k.ops.at(-1).slice(0, 3), ['text', 'proc', '📂 查找文件\n📄 读取文件 order.ts']);
   await s.finish('结论', true);
   const [off, last] = k.ops.slice(-2);
   assert.deepEqual(off.slice(0, 2), ['streaming', false]);
