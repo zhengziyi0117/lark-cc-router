@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import {
   apiHealth,
   anchorOf, claudeArgsFor, drain, stopJob, imageKeys, investigate, isForMe, isSkip, shouldOpenThread, sinceFor, onBotMessage, rerunMessage, closeOrphans,
-  isNewTopic, pollOncall, runSchedule, runTest, NOTIFY_CRITERIA, type Deps,
+  isNewTopic, pollGroups, pollP2p, pollOncall, runSchedule, runTest, NOTIFY_CRITERIA, type Deps,
 } from './pipeline.ts';
 import { readFileSync, statSync, existsSync } from 'node:fs';
 import { pinApp, type Message } from './lark.ts';
@@ -178,6 +178,7 @@ const withJudge = <T extends Config>(c: T): T => {
 const untilAborted = (o: RunOptions) => new Promise<RunResult>((r) =>
   o.signal!.addEventListener('abort', () => r({ text: '', ok: false }), { once: true }));
 const tick = () => new Promise((r) => setTimeout(r, 5));
+const answering = () => fake(async (o) => { emit(o, { kind: 'init', sessionId: 's' }, { kind: 'text', text: '结论' }); return { text: '结论', ok: true, sessionId: 's' }; });
 
 test('长任务两种入口的卡片和预览一致，网页最多保留 400 个事件也不丢步骤', async () => {
   for (const mode of ['user', 'bot'] as const) {
@@ -894,6 +895,83 @@ test('同一会话的追问在排队中被终止，后续追问仍等前一条�
   assert.deepEqual(f.calls.map((o) => o.prompt), ['om_wait1', 'om_wait3']);
 });
 
+/* ---------- @我：搜索 + 活跃私聊补查 ---------- */
+
+const dmChat = (chatId: string) => ({ chatId, mode: 'p2p' as const, name: '私聊' });
+
+test('私聊补查与搜索同时、先后命中同一条 @，运行中和重启后都只回一次', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lcr-p2p-'));
+  const dbs = { user: new Db(dir), bot: tmpDb() }, pool = new Pool(3), cfg = fullCfg('oc_other');
+  cfg.user.allP2p = true;
+  const finish = Promise.withResolvers<void>();
+  const f = fake(async () => { await finish.promise; return { ok: true, text: '结论' }; });
+  const dm = msg({ message_id: 'om_both', reply_to: 'om_card' });
+  dbs.user.setSession('om_card', 'previous');
+  const scan = () => pollP2p(cfg, pool, dbs, async () => [dmChat(dm.chat_id)], async () => [dm], f.deps);
+  const search = () => pollGroups(cfg, pool, dbs, async () => [{ ...dm, chat_type: 'p2p' }], f.deps);
+  const late = Promise.withResolvers<Message[]>();
+  const pending = pollGroups(cfg, pool, dbs, () => late.promise, f.deps);
+  await scan();
+  assert.equal(dbs.user.get(dm.message_id)?.status, 'running');
+  assert.equal(dbs.user.cursor(), undefined, '补查不推进搜索游标');
+  late.resolve([{ ...dm, chat_type: 'p2p' }]);
+  await Promise.all([pending, scan()]);
+  finish.resolve();
+  for (let i = 0; i < 50 && dbs.user.get(dm.message_id)?.status === 'running'; i++) await tick();
+  assert.equal(dbs.user.get(dm.message_id)?.status, 'done');
+  dbs.user.close();
+  dbs.user = new Db(dir);
+  await search();
+  await scan();
+  assert.equal(dbs.user.get(dm.message_id)?.status, 'done');
+  assert.deepEqual(f.calls.map(resumeOf), ['previous']);
+  assert.deepEqual([f.replies, f.threaded], [['om_both'], [false]]);
+  dbs.user.close();
+  dbs.bot.close();
+});
+
+test('私聊补查只读最近五个，单个失败不影响其他会话，搜索先接过的和机器人接过的都不重复回', async () => {
+  const dbs = { user: tmpDb(), bot: tmpDb() }, f = answering(), pool = new Pool(3), cfg = fullCfg('oc_other');
+  cfg.user.allP2p = true;
+  const dm = msg({ message_id: 'om_search', chat_type: 'p2p' });
+  await pollGroups(cfg, pool, dbs, async () => [dm, msg({ chat_type: 'p2p', msg_type: 'interactive' })], f.deps);
+  dbs.bot.claim({ msgId: 'om_bot', chatId: 'oc_1', who: '张三', q: '?' });
+  const asked: string[] = [];
+  const before = Date.now();
+  await pollP2p(cfg, pool, dbs, async (types, size) => {
+    assert.deepEqual([types, size], ['p2p', 5]);
+    return ['bad', 'oc_1', 'a', 'b', 'c', 'extra'].map(dmChat);
+  }, async (id, _size, since) => {
+    asked.push(id);
+    if (id === 'bad') throw new Error('网络');
+    if (id !== 'oc_1') return [];
+    assert.ok(since! >= before - 6 * 60_000 && since! < before - 3 * 60_000);
+    return [dm, msg({ message_id: 'om_bot' }), msg({ message_id: 'om_other', mentions: [] }),
+      msg({ message_id: 'om_deleted', deleted: true }), msg({ message_id: 'om_card', msg_type: 'interactive' }),
+      msg({ message_id: 'om_self', sender: { id: ME, sender_type: 'user' } }), msg({ message_id: 'om_missing' })];
+  }, f.deps);
+  for (let i = 0; i < 50 && dbs.user.recent().some(r => r.status === 'running'); i++) await tick();
+  assert.deepEqual(asked, ['bad', 'oc_1', 'a', 'b', 'c']);
+  assert.deepEqual(f.replies.sort(), ['om_missing', 'om_search']);
+  assert.equal(f.calls.length, 2);
+});
+
+test('私聊补查遵守自动回开关和白名单，读取期间关闭也不回', async () => {
+  const dbs = { user: tmpDb(), bot: tmpDb() }, f = answering(), cfg = fullCfg('oc_1');
+  const asked: string[] = [];
+  const run = () => pollP2p(cfg, new Pool(1), dbs, async () => [
+    dmChat('off'), { ...dmChat('oc_1'), mode: 'group' }, dmChat('oc_1'),
+  ], async id => {
+    asked.push(id);
+    cfg.user.on = false;
+    return [msg()];
+  }, f.deps);
+  await run();
+  await run();
+  assert.deepEqual(asked, ['oc_1']);
+  assert.deepEqual(dbs.user.recent(), []);
+});
+
 /* ---------- oncall 群：新话题不用 @ 也回 ---------- */
 
 const topic = (o: Partial<Message> = {}) => msg({ message_id: 'om_root', thread_id: 'omt_r', thread_message_position: '-1', mentions: [], msg_type: 'post', content: '订单 123 帮忙看下', ...o });
@@ -929,7 +1007,6 @@ async function oncallRound(cfg: Config, dbs: { user: Db; bot: Db }, msgs: Messag
   for (let i = 0; i < 50 && dbs.bot.recent().some((r) => r.status === 'running'); i++) await tick();
   return asked;
 }
-const answering = () => fake(async (o) => { emit(o, { kind: 'init', sessionId: 's' }, { kind: 'text', text: '结论' }); return { text: '结论', ok: true, sessionId: 's' }; });
 /** 机器人只开了 oc_on 这一个群 */
 const oncallCfg = (oncall?: Record<string, string>): Config => {
   const c = fullCfg('oc_me');

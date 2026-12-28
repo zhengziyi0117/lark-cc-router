@@ -135,7 +135,7 @@ export function iso(t: number): string {
 /**
  * 搜"@我"的消息。**不带 `--chat-id`，一次覆盖我在的所有会话**（群 + 单聊）。
  *
- * 这是整个机器人捞消息的入口，它比轮询消息列表强在两点：
+ * 这是 @我 的主要入口，适合覆盖所有会话和话题回复：
  *   1. 返回是**扁平**的 —— 话题里的回复作为独立条目出现，不像 `chat-messages-list`
  *      那样嵌套在父消息的 `thread_replies` 下、还受"最近 50 条"窗口限制
  *   2. `--start` 按**消息自己的**时间过滤，不是按它所属话题根的时间
@@ -229,12 +229,12 @@ export async function lastMessageAt(chatId: string): Promise<string | null> {
 
 /**
  * 我在的会话，**按最近活跃倒序**（--sort active_time）。web UI 的列表就是它。
- * `--types p2p,group` 才带单聊 —— 不加就只有群，单聊永远进不了白名单。
+ * 私聊补查单独请求 p2p，避免活跃群把私聊挤出第一页。
  * 一次调用，快。活跃时间接口不返回，要具体时间看 chatActivity。
  */
-export async function listChats(): Promise<Chat[]> {
+export async function listChats(types: 'p2p,group' | 'p2p' = 'p2p,group', pageSize = 100): Promise<Chat[]> {
   const r = await cli([
-    'im', '+chat-list', '--as', 'user', '--types', 'p2p,group', '--sort', 'active_time', '--page-size', '100',
+    'im', '+chat-list', '--as', 'user', '--types', types, '--sort', 'active_time', '--page-size', String(pageSize),
   ]);
   return (r.data?.chats ?? []).map((c: any) => ({
     chatId: c.chat_id,

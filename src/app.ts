@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadConfig, scopeOf, type Config } from './config.ts';
+import { loadConfig, type Config } from './config.ts';
 import { mainApp, pinApp, userAuth } from './lark.ts';
 import { Pool } from './store.ts';
 import { Db } from './db.ts';
-import { pollGroups, pollOncall, drain, log, startBot, closeOrphans, backfillUsage, runSchedule } from './pipeline.ts';
+import { pollGroups, pollP2p, P2P_INTERVAL_MS, pollOncall, drain, log, startBot, closeOrphans, backfillUsage, runSchedule } from './pipeline.ts';
 import { parseCron } from './cron.ts';
 import { startWeb } from './web.ts';
 import { subscribe } from './bus.ts';
@@ -145,7 +145,7 @@ export async function start(o: { strict?: boolean; port?: number } = {}): Promis
         if (cfg.user.on) {
           // 还没就绪（桌面版第一次打开、还没扫码）就每轮重查一次，就绪了就不再查
           if (missing.length || !cfg.me) missing = await preflight(cfg);
-          if (!missing.length) await pollGroups(scopeOf(cfg, 'user'), pool, dbs.user, dbs.bot);
+          if (!missing.length) await pollGroups(cfg, pool, dbs);
         }
         await pollOncall(cfg, pool, dbs);
       } catch (e: any) {
@@ -155,6 +155,17 @@ export async function start(o: { strict?: boolean; port?: number } = {}): Promis
       await sleep(cfg.pollMs);
     }
   })();
+
+  // 独立于搜索轮询，慢请求不拖住群消息，上一轮没结束就跳过本轮。
+  let scanning: Promise<void> | undefined;
+  const scanP2p = () => {
+    if (scanning || stopping || !cfg.user.on || !cfg.me || missing.length) return;
+    scanning = pollP2p(cfg, pool, dbs)
+      .catch(e => log(`私聊补查失败: ${e.message}`))
+      .finally(() => { scanning = undefined; });
+  };
+  const p2pTimer = setInterval(scanP2p, P2P_INTERVAL_MS);
+  scanP2p();
 
   /**
    * 定时任务：每 10 秒看一眼，跨进新的一分钟才对一遍 cron（setInterval 会漂，按分钟号认就不会一分钟跑两次）。
@@ -181,10 +192,11 @@ export async function start(o: { strict?: boolean; port?: number } = {}): Promis
   const stop = () => stopped ??= (async () => {
     stopping = true;
     clearInterval(cron);
+    clearInterval(p2pTimer);
     const draining = drain(); // 同步掐，见 drain 的注释
     syncBot();                // 关长连接
     nap?.();
-    await loop;
+    await Promise.all([loop, scanning]);
     await draining;           // 等在跑的作业把卡片收成「已中断」，最多 10 秒
     await botSync;
     offConfig();

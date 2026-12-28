@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { sessionAgent, disconnectCodex, type Steer } from './codex.ts';
-import { searchMentions, botIdentity, mainApp, consume, listMessages, type Bot, type Message } from './lark.ts';
+import { searchMentions, botIdentity, mainApp, consume, listChats, listMessages, type Bot, type Message } from './lark.ts';
 import { callDecisionApi, callJudge, judgeInput, DECISION_CN, type Verdict } from './judge.ts';
 import { readTranscript, Usage, type AgentEvent } from './agent.ts';
 import type { Pool } from './store.ts';
@@ -181,10 +181,8 @@ async function topicContext(
   return { text, images: paths, seen };
 }
 
-/**
- * 搜索索引的延迟：消息发出来大约 2 分钟才搜得到（实测）。
- */
-const INDEX_LAG_MS = 2 * 60_000;
+export const P2P_INTERVAL_MS = 3 * 60_000;
+const P2P_LIMIT = 5;
 
 /**
  * 每次往前多查这么久。**这个重叠是必须的**，不是保险起见：
@@ -209,36 +207,55 @@ export function sinceFor(cursor: number | undefined, now: number): number {
   return Math.max((cursor ?? now) - OVERLAP_MS, now - MAX_LOOKBACK_MS);
 }
 
-/**
- * 捞一轮：**一次全局搜索**覆盖我在的所有会话，不按会话轮询。
- *
- * 换成搜索的根本原因是它能看见话题回复 —— `chat-messages-list` 把话题回复嵌套在父消息下、
- * 只给最近 50 条顶层消息，所以父消息一滚出窗口，那个话题就永久静默（根的位置是发送时定死的，
- * 回复不会把它顶回来）。搜索返回的是扁平结果、按消息自己的时间过滤，没有窗口这回事。
- *
- * 代价是索引延迟（见 INDEX_LAG_MS）：响应从 20 秒级变成分钟级。因为场景是"别人 @我、
- * 不用秒回"，这个换法划算 —— 顺带把水位、摊平、bootstrap 那几套机制全删了。
- */
-export async function pollGroups(cfg: Scope, pool: Pool, db: Db, botDb?: Db): Promise<void> {
+/** 两个来源共用入口。investigate 在第一次 await 前按消息 ID 认领，搜索晚到也不会再回。 */
+function handleMentions(cfg: Config, pool: Pool, dbs: Record<ModeName, Db>, msgs: Message[], deps?: Deps) {
+  if (stopped || !cfg.user.on) return;
+  const sc = scopeOf(cfg, 'user');
+  for (const m of msgs) {
+    // 自己发的卡片即使提到了本人，也不能触发下一次回复。
+    if (!m.message_id || m.deleted || (m.chat_type === 'p2p' && m.msg_type === 'interactive')) continue;
+    if (!isOn(sc, m.chat_id, m.chat_type) || !isForMe(m, sc.me, resolveChat(sc, m.chat_id).self)) continue;
+    if (botTakes(sc, m) || dbs.bot.get(m.message_id)) continue;
+    void investigate(sc, pool, dbs.user, m, deps);
+  }
+}
+
+/** 全局搜索覆盖所有会话，包括父消息已经滚出列表的群话题回复。 */
+export async function pollGroups(cfg: Config, pool: Pool, dbs: Record<ModeName, Db>, search = searchMentions, deps?: Deps): Promise<void> {
   const now = Date.now();
   let msgs: Message[];
   try {
-    msgs = await searchMentions(sinceFor(db.cursor(), now));
+    msgs = await search(sinceFor(dbs.user.cursor(), now));
   } catch (e: any) {
     // 游标不动，下一轮重试同一段 —— 查失败就往前推等于把这段丢了
     log(`search failed: ${e.message}`);
     return;
   }
 
-  // 搜索是全量的，会带回没勾进白名单的会话，这里滤掉。
-  // self 是按模板配的（"这个场景要不要处理我自己发的消息"），所以得逐会话解一次。
-  // 同时 @了我和机器人的，机器人那条路（秒级）已经接了，这边不再回一张；oncall 的新话题机器人接过的（botDb 里有）也一样
-  const hits = msgs.filter((m) => isOn(cfg, m.chat_id, m.chat_type) && isForMe(m, cfg.me, resolveChat(cfg, m.chat_id).self) && !botTakes(cfg, m) && !botDb?.get(m.message_id));
-  // 搜索途中按了 Ctrl+C：这批别认领、游标也别推，下次起来靠重叠窗口再捞到
-  if (stopped) return;
-  for (const m of hits) void investigate(cfg, pool, db, m);
+  if (stopped || !cfg.user.on) return;
+  handleMentions(cfg, pool, dbs, msgs, deps);
+  dbs.user.setCursor(now);
+}
 
-  db.setCursor(now);
+/** 搜索偶尔漏掉整条私聊。多看一轮覆盖短暂失败，不动全局搜索游标。 */
+export async function pollP2p(cfg: Config, pool: Pool, dbs: Record<ModeName, Db>, chats = listChats, list = listMessages, deps?: Deps): Promise<void> {
+  if (!cfg.user.on || (!cfg.user.allP2p && !Object.keys(cfg.user.chats).length)) return;
+  const since = Date.now() - 2 * P2P_INTERVAL_MS;
+  const recent = await chats('p2p', P2P_LIMIT);
+  for (const { chatId, mode } of recent.slice(0, P2P_LIMIT)) {
+    if (stopped || !cfg.user.on) return;
+    if (mode !== 'p2p' || !isOn(cfg.user, chatId, mode)) continue;
+    let msgs: Message[];
+    try {
+      msgs = await list(chatId, 50, since);
+    } catch (e: any) {
+      log(`补查私聊 ${chatId} 失败: ${e.message}`);
+      continue;
+    }
+    // 消息列表按时间倒排，且不带 chat_type。私聊必须按引用回复，不能开群话题。
+    const incoming = msgs.filter(m => m.chat_id === chatId).reverse().map(m => ({ ...m, chat_type: mode }));
+    handleMentions(cfg, pool, dbs, incoming, deps);
+  }
 }
 
 /** 话题开头的正文：前面的 @谁、换行、`<p>`、链接的 `[` 都跳过（实测大家常先 @ 一下再换行写），大小写不分 */
